@@ -1,0 +1,36 @@
+{{template "head" .}}
+<h1>Messages</h1>
+
+<form method="get" action="/messages" class="filters">
+  <label>State
+    <select name="state">
+      <option value="">any</option>
+      {{$cur := .State}}
+      {{range .States}}<option value="{{.}}" {{if eq (printf "%s" .) $cur}}selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Number<input type="text" name="number" value="{{.Number}}" placeholder="search by number"></label>
+  <button type="submit">Filter</button>
+</form>
+
+<table class="list">
+  <thead><tr><th>Received</th><th>Caller</th><th>Number</th><th>Mailbox</th><th>Dur</th><th>State</th><th>Sent</th><th>Att</th><th>Last error</th></tr></thead>
+  <tbody>
+  {{range .Messages}}
+    <tr>
+      <td><a href="/messages/{{.ExternalID}}">{{fmtTime .ReceivedAt}}</a></td>
+      <td>{{if .CallerName}}{{.CallerName}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>{{if .CallerNumber}}{{.CallerNumber}}{{else}}<span class="muted">withheld</span>{{end}}</td>
+      <td>{{.Mailbox}}</td>
+      <td>{{.DurationSeconds}}s</td>
+      <td><span class="pill {{stateClass .State}}">{{.State}}</span></td>
+      <td>{{if .DeliveredAt.IsZero}}<span class="muted">—</span>{{else}}{{fmtTime .DeliveredAt}}{{end}}</td>
+      <td>{{.Attempts}}</td>
+      <td class="err-cell">{{if .LastError}}{{.LastError}}{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="9" class="muted">No messages.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{template "foot" .}}

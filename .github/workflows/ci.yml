@@ -1,0 +1,48 @@
+# Why two OSes: the logic is tested on Linux (fast), and the Windows service and
+# file-path code only compile and run on Windows. The build uses CGO_ENABLED=0 so
+# the pure-Go SQLite driver needs no C compiler on either platform.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      # Prove the static, no-C-compiler build the release ships (CGO off).
+      - name: Static build
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+      # The race detector needs cgo; the runners have a C compiler, and the
+      # pure-Go SQLite driver still compiles with cgo enabled.
+      - name: Test (race)
+        run: go test -race -cover ./...
+        env:
+          CGO_ENABLED: "1"
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0

@@ -1,0 +1,54 @@
+{{template "head" .}}
+<p><a href="/messages">&larr; Messages</a></p>
+<h1>Voicemail</h1>
+
+<div class="actions">
+  <form method="post" action="/messages/{{.M.ExternalID}}/resend" class="inline"><button class="primary">Resend</button></form>
+  <form method="post" action="/messages/{{.M.ExternalID}}/skip" class="inline"><button>Mark skipped</button></form>
+  <a class="button" href="/messages/{{.M.ExternalID}}/audio" download>Download WAV</a>
+</div>
+
+<audio controls preload="none" src="/messages/{{.M.ExternalID}}/audio"></audio>
+
+<section>
+  <h2>Fields sent</h2>
+  <table class="kv">
+    <tr><th>external_id</th><td>{{.M.ExternalID}}</td></tr>
+    <tr><th>received_at</th><td>{{fmtTime .M.ReceivedAt}}</td></tr>
+    <tr><th>caller_name</th><td>{{.M.CallerName}}</td></tr>
+    <tr><th>caller_number</th><td>{{.M.CallerNumber}}</td></tr>
+    <tr><th>mailbox</th><td>{{.M.Mailbox}}</td></tr>
+    <tr><th>duration_seconds</th><td>{{.M.DurationSeconds}}</td></tr>
+    <tr><th>audio_filename</th><td>{{.M.AudioFilename}}</td></tr>
+    <tr><th>audio format (as recorded)</th><td>{{.M.AudioFormat}} · {{humanBytes .M.AudioBytes}}</td></tr>
+    <tr><th>state</th><td><span class="pill {{stateClass .M.State}}">{{.M.State}}</span></td></tr>
+    <tr><th>attempts</th><td>{{.M.Attempts}}</td></tr>
+    <tr><th>next retry</th><td>{{if .M.NextRetryAt.IsZero}}—{{else}}{{fmtTime .M.NextRetryAt}}{{end}}</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Attempts</h2>
+  <table class="list">
+    <thead><tr><th>Time</th><th>HTTP</th><th>Duration</th><th>New state</th><th>Error</th></tr></thead>
+    <tbody>
+    {{range .Attempts}}
+      <tr>
+        <td>{{fmtTime .At}}</td>
+        <td>{{if .HTTPStatus}}{{.HTTPStatus}}{{else}}—{{end}}</td>
+        <td>{{.DurationMS}} ms</td>
+        <td><span class="pill {{stateClass .NewState}}">{{.NewState}}</span></td>
+        <td class="err-cell">{{.Err}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="5" class="muted">No attempts yet.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Raw Avaya headers</h2>
+  <pre class="raw">{{.M.RawHeaders}}</pre>
+</section>
+{{template "foot" .}}

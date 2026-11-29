@@ -1,0 +1,67 @@
+package config
+
+import "fmt"
+
+// Setting is one row in the masked settings view shown in logs and the UI.
+type Setting struct {
+	Key    string
+	Value  string
+	Secret bool // true if this held a secret and the value is masked
+}
+
+// mask hides a secret's value while still showing whether it is set.
+func mask(s string) string {
+	if s == "" {
+		return "(empty)"
+	}
+	return "********"
+}
+
+// Redacted returns every effective setting with secrets masked, in a stable
+// order. This is the ONLY representation of secrets allowed to leave the process
+// (ground rule 6). The Settings UI page and the "service started" log line both
+// use it.
+func (c *Config) Redacted() []Setting {
+	cutover := "new-only"
+	switch c.Cutover.Mode {
+	case CutoverAll:
+		cutover = "all"
+	case CutoverSince:
+		cutover = "since:" + c.Cutover.Since.Format("2006-01-02")
+	}
+	return []Setting{
+		{Key: "SITE_NAME", Value: c.SiteName},
+		{Key: "IMAP_HOST", Value: c.IMAP.Host},
+		{Key: "IMAP_PORT", Value: fmt.Sprint(c.IMAP.Port)},
+		{Key: "IMAP_CA_FILE", Value: c.IMAP.CAFile},
+		{Key: "IMAP_SERVER_NAME", Value: orEmpty(c.IMAP.ServerName)},
+		{Key: "IMAP_USER", Value: c.IMAP.User},
+		{Key: "IMAP_PASSWORD", Value: mask(c.IMAP.Password), Secret: true},
+		{Key: "MAILBOX_LABEL", Value: c.MailboxLabel},
+		{Key: "POLL_SECONDS", Value: fmt.Sprint(int(c.PollInterval.Seconds()))},
+		{Key: "API_URL", Value: c.API.URL},
+		{Key: "API_TOKEN", Value: mask(c.API.Token), Secret: true},
+		{Key: "API_TIMEOUT_SECONDS", Value: fmt.Sprint(int(c.API.Timeout.Seconds()))},
+		{Key: "MAX_SENDS_PER_MINUTE", Value: fmt.Sprint(c.API.MaxSendsPerMin)},
+		{Key: "AUDIO_FORMAT", Value: string(c.API.AudioFormat)},
+		{Key: "CUTOVER", Value: cutover},
+		{Key: "RETRY_GIVE_UP_HOURS", Value: fmt.Sprint(int(c.RetryGiveUp.Hours()))},
+		{Key: "SEND_ENABLED", Value: fmt.Sprint(c.SendEnabled)},
+		{Key: "DATA_DIR", Value: c.DataDir},
+		{Key: "AUDIO_KEEP_DAYS", Value: fmt.Sprint(int(c.AudioKeepDays.Hours() / 24))},
+		{Key: "AUDIO_MAX_MB", Value: fmt.Sprint(c.AudioMaxBytes / 1024 / 1024)},
+		{Key: "HISTORY_KEEP_DAYS", Value: fmt.Sprint(int(c.HistoryKeepDays.Hours() / 24))},
+		{Key: "DISK_MIN_FREE_GB", Value: fmt.Sprint(c.DiskMinFreeGB)},
+		{Key: "UI_LISTEN", Value: c.UI.Listen},
+		{Key: "UI_PASSWORD", Value: mask(c.UI.Password), Secret: true},
+		{Key: "ALERT_NO_SUCCESS_MINUTES", Value: fmt.Sprint(int(c.AlertNoSuccess.Minutes()))},
+		{Key: "LOG_LEVEL", Value: c.Log.Level},
+	}
+}
+
+func orEmpty(s string) string {
+	if s == "" {
+		return "(empty)"
+	}
+	return s
+}

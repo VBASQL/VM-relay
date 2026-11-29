@@ -1,0 +1,19 @@
+{{template "head" .}}
+<h1>Settings</h1>
+<p class="muted">Values come from the <code>.env</code> file. Secrets are masked. Edit <code>.env</code> and restart the service to change them.</p>
+
+{{if .TestResult}}<div class="banner {{if .TestOK}}ok{{else}}err{{end}}">{{.TestResult}}</div>{{end}}
+
+{{if .HasTester}}
+<div class="actions">
+  <form method="post" action="/settings/test-avaya" class="inline"><button>Test Avaya login</button></form>
+  <form method="post" action="/settings/test-api" class="inline"><button>Test API (sends nothing)</button></form>
+</div>
+{{end}}
+
+<table class="kv">
+  {{range .Settings}}
+  <tr><th>{{.Key}}</th><td>{{if .Secret}}<span class="muted">{{.Value}}</span>{{else}}{{.Value}}{{end}}</td></tr>
+  {{end}}
+</table>
+{{template "foot" .}}

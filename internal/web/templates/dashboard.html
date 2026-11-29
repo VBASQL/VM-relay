@@ -1,0 +1,44 @@
+{{template "head" .}}
+<h1>Dashboard</h1>
+
+<div class="actions">
+  <form method="post" action="/control/run-now" class="inline"><button class="primary">Run a cycle now</button></form>
+  {{if .Paused}}
+    <form method="post" action="/control/resume" class="inline"><button>Resume sending</button></form>
+  {{else}}
+    <form method="post" action="/control/pause" class="inline"><button>Pause sending</button></form>
+  {{end}}
+  <span class="pill {{if .SendEnabled}}ok{{else}}muted{{end}}">{{if .SendEnabled}}Sending enabled{{else}}Dry run (SEND_ENABLED=false){{end}}</span>
+</div>
+
+<section class="cards">
+  <div class="card"><div class="k">Mailbox</div><div class="v">{{.Mailbox}}</div></div>
+  <div class="card"><div class="k">Last cycle</div><div class="v">{{ago .LastCycle}}</div><div class="sub">{{fmtTime .LastCycle}}</div></div>
+  <div class="card"><div class="k">Last Avaya login</div><div class="v">{{ago .LastAvayaLogin}}</div><div class="sub">{{fmtTime .LastAvayaLogin}}</div></div>
+  <div class="card"><div class="k">Last delivery</div><div class="v">{{ago .LastSuccess}}</div><div class="sub">{{fmtTime .LastSuccess}}</div></div>
+</section>
+
+<section>
+  <h2>Counts</h2>
+  <table class="counts">
+    <tr><th></th><th>new</th><th>delivered</th><th>retrying</th><th>failed</th><th>skipped</th></tr>
+    <tr><th>Today</th>
+      <td>{{index .Today "new"}}</td><td>{{index .Today "delivered"}}</td><td>{{index .Today "retrying"}}</td><td>{{index .Today "failed"}}</td><td>{{index .Today "skipped"}}</td></tr>
+    <tr><th>7 days</th>
+      <td>{{index .Week "new"}}</td><td>{{index .Week "delivered"}}</td><td>{{index .Week "retrying"}}</td><td>{{index .Week "failed"}}</td><td>{{index .Week "skipped"}}</td></tr>
+  </table>
+</section>
+
+<section class="cards">
+  <div class="card">
+    <div class="k">Audio storage</div>
+    <div class="v">{{humanBytes .AudioUsed}} / {{humanBytes .AudioCap}}</div>
+    <div class="meter"><span style="width:{{pct .AudioUsed .AudioCap}}%"></span></div>
+  </div>
+  <div class="card">
+    <div class="k">Free disk</div>
+    <div class="v">{{humanBytes .DiskFree}}</div>
+    <div class="sub">minimum {{humanBytes .DiskMin}}</div>
+  </div>
+</section>
+{{template "foot" .}}

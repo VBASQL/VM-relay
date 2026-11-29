@@ -67,7 +67,7 @@ Each voicemail's `external_id` is `avaya:<SITE_NAME>:<mailbox>:<uidvalidity>:<ui
 Open **PowerShell as Administrator** and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/<org>/vm-relay/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/vbasql/vm-relay/main/install.ps1 | iex
 ```
 
 The installer:
@@ -83,7 +83,7 @@ Updates never touch `.env`, the outbox or the audio copies. If a new version add
 ### Install a specific version (to pin or roll back)
 
 ```powershell
-$env:VMR_VERSION='v1.0.0'; irm https://raw.githubusercontent.com/<org>/vm-relay/main/install.ps1 | iex
+$env:VMR_VERSION='v1.0.0'; irm https://raw.githubusercontent.com/vbasql/vm-relay/main/install.ps1 | iex
 ```
 
 ---
@@ -175,10 +175,32 @@ Run these in PowerShell on the PC (as Administrator for `install`/`uninstall`).
 | `vm-relay run --once` | Runs one cycle in the foreground, with logs on screen |
 | `vm-relay status` | Shows counts by state, the last success and any alerts |
 | `vm-relay version` | Shows the version, commit and build date |
+| `vm-relay tray` | Runs the system-tray companion for the signed-in user (status icon + Pause/Resume/Run now/Open console) |
 | `vm-relay install --name <name> --env <path>` | Installs an extra instance (e.g. a second mailbox) with its own `.env`, data and UI port |
 | `vm-relay uninstall [--purge]` | Removes the service; `--purge` also deletes data and settings |
 
 Service control: `Start-Service vm-relay`, `Stop-Service vm-relay`, `Restart-Service vm-relay`.
+
+---
+
+## Staying running
+
+vm-relay is built to run unattended:
+
+- It installs as a **Windows service** that **starts automatically at boot** and is
+  configured so the Service Control Manager **restarts it ~1 minute after any
+  failure**, so it survives reboots and crashes.
+- Each cycle **recovers panics at the boundary** (one bad voicemail can't stop the
+  service), **reconnects to Avaya**, and **retries delivery with backoff**, so a
+  transient fault never breaks the loop.
+- A **single-instance lock** on the data directory means a second copy started by
+  mistake **exits immediately with a clear message** instead of running alongside
+  the first and double-sending.
+
+Because a Windows service runs in session 0 and cannot draw a tray icon, the tray
+is a separate per-user process (`vm-relay tray`) that talks to the service over its
+local UI. Add it to the user's Startup folder to have it appear at sign-in; the
+service keeps running whether or not the tray is open.
 
 ---
 
@@ -226,6 +248,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 - HTTP redirects are never followed, so the token can't be sent to another host.
 - `.env` is readable only by Administrators and the service.
 - The UI listens on `127.0.0.1` by default and requires a password.
+- A single-instance lock prevents two copies running against the same data (no double-sends).
 - Voicemail audio and caller details are customer data. Local copies are kept only as long as the settings allow.
 
 ---

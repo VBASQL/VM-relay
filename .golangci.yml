@@ -1,0 +1,40 @@
+# golangci-lint configuration for vm-relay.
+# Enforces the Build Guide ground rules: every error checked and wrapped with
+# context, every exported item documented. See 02-Build-Guide.md.
+version: "2"
+
+linters:
+  # Ground rule 3 ("one error, full chain") is enforced by our apperr package and
+  # fmt.Errorf(%w) discipline, not by wrapcheck, which does not recognise
+  # apperr.New/Wrap as wrappers and would flag every use of them.
+  enable:
+    - errcheck      # no ignored error returns (ground rule 4: no silent paths)
+    - govet
+    - staticcheck
+    - revive        # exported items must have comments (ground rule 5)
+    - unconvert
+    - misspell
+    - unparam
+
+  settings:
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - checkPrivateReceivers
+
+  exclusions:
+    rules:
+      # Tests may use helpers whose params the linter thinks are unused.
+      - path: _test\.go
+        linters:
+          - unparam
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

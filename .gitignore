@@ -1,0 +1,27 @@
+# Build output
+*.exe
+*.exe~
+dist/
+
+# Secrets and runtime data — never in the repo (see 02-Build-Guide.md §Secrets)
+.env
+dev.env
+data/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+logs/
+install.log
+
+# Audio copies are customer data; only scrubbed samples under testdata/ are tracked.
+*.wav
+!testdata/**/*.wav
+
+# IP Office certificate
+ipo-root.pem
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store

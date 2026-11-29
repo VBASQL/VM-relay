@@ -1,0 +1,31 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · vm-relay</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{{if .Active}}
+<header class="topbar">
+  <div class="brand">vm-relay</div>
+  <nav>
+    <a href="/" class="{{if eq .Active "dashboard"}}on{{end}}">Dashboard</a>
+    <a href="/messages" class="{{if eq .Active "messages"}}on{{end}}">Messages</a>
+    <a href="/logs" class="{{if eq .Active "logs"}}on{{end}}">Logs</a>
+    <a href="/settings" class="{{if eq .Active "settings"}}on{{end}}">Settings</a>
+  </nav>
+  <form method="post" action="/logout" class="right"><button class="link">Sign out</button></form>
+</header>
+{{end}}
+<main>
+{{if .Paused}}<div class="banner warn">Sending is paused. <form method="post" action="/control/resume" class="inline"><button class="link">Resume</button></form></div>{{end}}
+{{range .Alerts}}<div class="banner {{if eq (printf "%s" .Level) "error"}}err{{else}}warn{{end}}">{{.Message}}{{if eq .Key "uidvalidity"}} <form method="post" action="/control/ack-mailbox" class="inline"><button class="link">Acknowledge</button></form>{{end}}</div>{{end}}
+{{end}}
+
+{{define "foot"}}
+</main>
+<footer class="foot">vm-relay {{.Version}}</footer>
+</body>
+</html>{{end}}
