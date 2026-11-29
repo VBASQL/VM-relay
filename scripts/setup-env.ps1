@@ -21,8 +21,8 @@ $values = [ordered]@{
   API_URL       = 'https://mbql4pgg-9000.use.devtunnels.ms/api/v1/voicemails'
   API_TOKEN     = 'test-token'
   UI_PASSWORD   = $uiPw
-  # Empty = trust the Windows certificate store; a path = trust only that file.
-  IMAP_CA_FILE  = $(if ($CertPath) { Join-Path $env:ProgramData 'vm-relay\ipo-root.pem' } else { '' })
+  # 'system' = trust the Windows certificate store; a path = trust only that file.
+  IMAP_CA_FILE  = $(if ($CertPath) { Join-Path $env:ProgramData 'vm-relay\ipo-root.pem' } else { 'system' })
   SEND_ENABLED  = $(if ($Send) { 'true' } else { 'false' })
 }
 
@@ -37,6 +37,8 @@ foreach ($k in $values.Keys) {
   }
   if (-not $found) { $lines += "$k=$($values[$k])" }
 }
+# "KEY=   # note" parses as the value "# note"; drop comments after empty values.
+$lines = $lines | ForEach-Object { $_ -replace '^(\s*[A-Za-z_][A-Za-z0-9_]*=)\s+#.*$', '$1' }
 [IO.File]::WriteAllLines($envPath, [string[]]$lines, $utf8)
 Write-Host "Updated $envPath (SEND_ENABLED=$($values.SEND_ENABLED))"
 

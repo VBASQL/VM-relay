@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joho/godotenv"
 	"github.com/vbasql/vm-relay/internal/apperr"
 )
 
@@ -66,6 +67,34 @@ UI_LISTEN=bad
 	for _, want := range []string{"SITE_NAME", "IMAP_PORT", "API_URL", "AUDIO_FORMAT", "UI_LISTEN"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error should mention %s; got:\n%s", want, msg)
+		}
+	}
+}
+
+func TestCAFileSystemMeansOSStore(t *testing.T) {
+	p := writeEnv(t, "IMAP_CA_FILE=system\nIMAP_PASSWORD=x\nUI_PASSWORD=y\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.IMAP.CAFile != "" {
+		t.Errorf("CAFile = %q, want empty (OS store)", cfg.IMAP.CAFile)
+	}
+	if err := cfg.RequireRuntime(); err != nil {
+		t.Errorf("RequireRuntime with system store: %v", err)
+	}
+}
+
+// .env.example is what new installs start from. godotenv reads "KEY=   # note"
+// as the value "# note", so no example value may start with a comment marker.
+func TestEnvExampleHasNoCommentValues(t *testing.T) {
+	raw, err := godotenv.Read(filepath.Join("..", "..", ".env.example"))
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	for k, v := range raw {
+		if strings.HasPrefix(strings.TrimSpace(v), "#") {
+			t.Errorf("%s parses as %q: move its comment to its own line", k, v)
 		}
 	}
 }

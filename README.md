@@ -123,7 +123,7 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `SITE_NAME` | `hf-main` | Site name used in `external_id`. Don't use the IP address |
 | `IMAP_HOST` | `10.10.47.201` | Voicemail Pro server |
 | `IMAP_PORT` | `993` | IMAP over TLS |
-| `IMAP_CA_FILE` | `C:\ProgramData\vm-relay\ipo-root.pem` | IP Office root certificate used to verify TLS |
+| `IMAP_CA_FILE` | `C:\ProgramData\vm-relay\ipo-root.pem` | IP Office root certificate used to verify TLS, or `system` to trust the Windows certificate store instead (verification stays on) |
 | `IMAP_SERVER_NAME` | *(empty)* | Name on the server certificate, if it isn't the IP address |
 | `IMAP_USER` | `202` | Mailbox login (for a hunt group, usually the group name) |
 | `IMAP_PASSWORD` | *(empty)* | Mailbox voicemail code |

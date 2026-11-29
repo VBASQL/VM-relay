@@ -138,7 +138,7 @@ func Load(path string) (*Config, error) {
 	cfg.IMAP = IMAP{
 		Host:       v.str("IMAP_HOST", "10.10.47.201"),
 		Port:       v.intRange("IMAP_PORT", 993, 1, 65535),
-		CAFile:     v.str("IMAP_CA_FILE", `C:\ProgramData\vm-relay\ipo-root.pem`),
+		CAFile:     caFile(v.str("IMAP_CA_FILE", `C:\ProgramData\vm-relay\ipo-root.pem`)),
 		ServerName: v.str("IMAP_SERVER_NAME", ""),
 		User:       v.str("IMAP_USER", "202"),
 		Password:   v.secret("IMAP_PASSWORD"),
@@ -199,6 +199,20 @@ func Load(path string) (*Config, error) {
 			len(v.errs), path, strings.Join(v.errs, "\n  - ")))
 	}
 	return cfg, nil
+}
+
+// caFile maps IMAP_CA_FILE to the path buildTLS loads. The value "system" means
+// "trust the operating system's certificate store" and maps to "" (no custom
+// pool). Verification stays on either way; only the trusted roots differ.
+//
+// Why a keyword rather than an empty value: an empty value already means "use the
+// default path", and changing that would silently drop the pinned certificate on
+// existing installs.
+func caFile(v string) string {
+	if strings.EqualFold(v, "system") {
+		return ""
+	}
+	return v
 }
 
 // RequireRuntime adds the checks that only matter when actually running (as
