@@ -153,7 +153,7 @@ func TestAudioName(t *testing.T) {
 	}{
 		{"disposition filename wins", `attachment; filename="A.WAV"`, map[string]string{"name": "B.WAV"}, "A.WAV"},
 		{"content-type name", "inline", map[string]string{"name": "MSG01642.WAV"}, "MSG01642.WAV"},
-		{"nothing named", "", map[string]string{}, defaultAudioName},
+		{"nothing named", "", map[string]string{}, ""},
 		{"directory dropped", `attachment; filename="C:\\vm\\MSG1.WAV"`, nil, "MSG1.WAV"},
 	}
 	for _, c := range cases {

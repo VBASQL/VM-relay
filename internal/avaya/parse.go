@@ -179,7 +179,7 @@ func extractWAV(m *mail.Message) (wav []byte, filename string, err error) {
 		if rerr != nil {
 			return nil, "", fmt.Errorf("read single-part body: %w", rerr)
 		}
-		return decodeCTE(m.Header.Get("Content-Transfer-Encoding"), body), name, nil
+		return decodeCTE(m.Header.Get("Content-Transfer-Encoding"), body), orDefault(name), nil
 	}
 	return nil, "", errNoWAV
 }
@@ -215,7 +215,7 @@ func walkMultipart(body io.Reader, boundary string) ([]byte, string, error) {
 			}
 			// multipart.Part auto-decodes quoted-printable and removes its header;
 			// base64 is not auto-decoded, so handle it here.
-			return decodeCTE(part.Header.Get("Content-Transfer-Encoding"), raw), name, nil
+			return decodeCTE(part.Header.Get("Content-Transfer-Encoding"), raw), orDefault(name), nil
 		}
 	}
 	return nil, "", errNoWAV
@@ -226,7 +226,11 @@ const defaultAudioName = "voicemail.wav"
 
 // audioName returns the attachment's file name: the Content-Disposition
 // filename, else the Content-Type name parameter (where Voicemail Pro puts it),
-// else defaultAudioName. Any directory part is dropped.
+// else "". Any directory part is dropped.
+//
+// Why no default here: isAudio also accepts a part by its ".wav" name, so a
+// default name would make every part (even text/plain) look like audio. Callers
+// apply defaultAudioName via orDefault only after a part is chosen.
 // Ref: RFC 2183 (filename), RFC 2045 §5.1 (Content-Type parameters).
 func audioName(disposition string, ctParams map[string]string) string {
 	name := ""
@@ -239,7 +243,11 @@ func audioName(disposition string, ctParams map[string]string) string {
 	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
 		name = name[i+1:]
 	}
-	name = strings.TrimSpace(name)
+	return strings.TrimSpace(name)
+}
+
+// orDefault returns name, or defaultAudioName when it is empty.
+func orDefault(name string) string {
 	if name == "" {
 		return defaultAudioName
 	}
