@@ -43,8 +43,8 @@ CUTOVER=since:2026-11-30
 	if cfg.Cutover.Mode != CutoverSince || cfg.Cutover.Since.IsZero() {
 		t.Errorf("cutover not parsed: %+v", cfg.Cutover)
 	}
-	if cfg.PollInterval.Seconds() != 60 {
-		t.Errorf("poll default = %v, want 60s", cfg.PollInterval)
+	if cfg.PollInterval.Seconds() != 30 {
+		t.Errorf("poll default = %v, want 30s", cfg.PollInterval)
 	}
 }
 

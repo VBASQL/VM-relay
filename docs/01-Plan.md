@@ -39,7 +39,7 @@ The poller reads Avaya, the outbox holds every voicemail and its history, and th
 
 ## Behavior
 
-Every 60 seconds vm-relay checks the mailbox, saves anything new to a local outbox, then sends whatever is due. A voicemail is marked delivered only when Lustigman's API confirms it.
+Every 30 seconds vm-relay checks the mailbox, saves anything new to a local outbox, then sends whatever is due. A voicemail is marked delivered only when Lustigman's API confirms it.
 
 **Each cycle**
 

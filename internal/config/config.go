@@ -149,7 +149,7 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg.MailboxLabel = v.str("MAILBOX_LABEL", cfg.IMAP.User)
-	cfg.PollInterval = time.Duration(v.intRange("POLL_SECONDS", 60, 5, 3600)) * time.Second
+	cfg.PollInterval = time.Duration(v.intRange("POLL_SECONDS", 30, 5, 3600)) * time.Second
 
 	apiURL := v.str("API_URL", "https://voicemail-portal.mosaict.com/api/v1/voicemails")
 	// Why enforce https: the bearer token must never leave over plain HTTP.

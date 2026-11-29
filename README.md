@@ -2,7 +2,7 @@
 
 Relays voicemails from **Avaya IP Office Voicemail Pro** to **Lustigman's voicemail API**.
 
-vm-relay runs as a Windows service on a PC inside the office network. Every 60 seconds it reads new voicemails from Voicemail Pro over IMAP (read-only), keeps a local record and audio copy of each one, and uploads it to Lustigman's API. A local web page shows every voicemail, its delivery status, retries and errors, and can play the audio.
+vm-relay runs as a Windows service on a PC inside the office network. Every 30 seconds it reads new voicemails from Voicemail Pro over IMAP (read-only), keeps a local record and audio copy of each one, and uploads it to Lustigman's API. A local web page shows every voicemail, its delivery status, retries and errors, and can play the audio.
 
 - One `.exe`, no runtime to install
 - Never changes anything in Avaya: messages stay "new" on the phones
@@ -128,7 +128,7 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `IMAP_USER` | `202` | Mailbox login (for a hunt group, usually the group name) |
 | `IMAP_PASSWORD` | *(empty)* | Mailbox voicemail code |
 | `MAILBOX_LABEL` | `202` | Value sent to the API as `mailbox` |
-| `POLL_SECONDS` | `60` | Time between cycles |
+| `POLL_SECONDS` | `30` | Time between cycles. Each cycle is one short read-only IMAP login |
 | `API_URL` | `https://voicemail-portal.mosaict.com/api/v1/voicemails` | Lustigman endpoint |
 | `API_TOKEN` | *(empty)* | Bearer token |
 | `API_TIMEOUT_SECONDS` | `30` | Per-request timeout |
