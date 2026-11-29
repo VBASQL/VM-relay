@@ -115,7 +115,8 @@ func cleanName(s string) string {
 	if reAllDigits.MatchString(s) {
 		return ""
 	}
-	return s
+	// Carrier caller-ID names are fixed-width, e.g. "MONTREAL     PQ".
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // unquote trims whitespace and surrounding double quotes.
@@ -169,12 +170,16 @@ func extractWAV(m *mail.Message) (wav []byte, filename string, err error) {
 	if strings.HasPrefix(mediaType, "multipart/") {
 		return walkMultipart(m.Body, params["boundary"])
 	}
-	if isAudio(mediaType, "") {
+	// Voicemail Pro 11.1 sends a single audio part:
+	//   Content-Type: audio/wav; name="MSG01642.WAV"
+	//   Content-Disposition: inline
+	name := audioName(m.Header.Get("Content-Disposition"), params)
+	if isAudio(mediaType, name) {
 		body, rerr := io.ReadAll(m.Body)
 		if rerr != nil {
 			return nil, "", fmt.Errorf("read single-part body: %w", rerr)
 		}
-		return decodeCTE(m.Header.Get("Content-Transfer-Encoding"), body), "voicemail.wav", nil
+		return decodeCTE(m.Header.Get("Content-Transfer-Encoding"), body), name, nil
 	}
 	return nil, "", errNoWAV
 }
@@ -202,14 +207,11 @@ func walkMultipart(body io.Reader, boundary string) ([]byte, string, error) {
 			}
 			continue
 		}
-		if isAudio(mediaType, part.FileName()) {
+		name := audioName(part.Header.Get("Content-Disposition"), params)
+		if isAudio(mediaType, name) {
 			raw, err := io.ReadAll(part)
 			if err != nil {
 				return nil, "", fmt.Errorf("read audio part: %w", err)
-			}
-			name := part.FileName()
-			if name == "" {
-				name = "voicemail.wav"
 			}
 			// multipart.Part auto-decodes quoted-printable and removes its header;
 			// base64 is not auto-decoded, so handle it here.
@@ -217,6 +219,31 @@ func walkMultipart(body io.Reader, boundary string) ([]byte, string, error) {
 		}
 	}
 	return nil, "", errNoWAV
+}
+
+// defaultAudioName is used when the message names its audio nowhere.
+const defaultAudioName = "voicemail.wav"
+
+// audioName returns the attachment's file name: the Content-Disposition
+// filename, else the Content-Type name parameter (where Voicemail Pro puts it),
+// else defaultAudioName. Any directory part is dropped.
+// Ref: RFC 2183 (filename), RFC 2045 §5.1 (Content-Type parameters).
+func audioName(disposition string, ctParams map[string]string) string {
+	name := ""
+	if _, dp, err := mime.ParseMediaType(disposition); err == nil {
+		name = dp["filename"]
+	}
+	if name == "" {
+		name = ctParams["name"]
+	}
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return defaultAudioName
+	}
+	return name
 }
 
 // isAudio reports whether a part is a WAV by media type or filename.

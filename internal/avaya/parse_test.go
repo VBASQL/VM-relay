@@ -81,6 +81,7 @@ func TestParseCallerFormats(t *testing.T) {
 		{"quoted name (number) in display", `"Moshe Cohen (8455350244)" <8455350244@ipo.local>`, "VM",
 			"Moshe Cohen", "8455350244"},
 		{"quoted number as display", `"8455350244" <8455350244@ipo.local>`, "VM", "", "8455350244"},
+		{"carrier padding collapsed", "MONTREAL     PQ (12635550102)", "VM", "MONTREAL PQ", "12635550102"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -115,6 +116,52 @@ func TestParseMessageFull(t *testing.T) {
 	}
 	if !strings.Contains(msg.RawHeaders, "From:") {
 		t.Error("raw headers not captured")
+	}
+}
+
+// Voicemail Pro 11.1's real layout: one audio part, the name only in the
+// Content-Type name parameter, no Date zone (numbers scrubbed to 555).
+func TestParseMessageAvayaSinglePart(t *testing.T) {
+	raw := []byte("Date: Sun, 23 Nov 2026 16:20:45\r\n" +
+		"From: =?utf-8?B?IjE4NDU1NTUwMTAwIg==?=\r\n" +
+		"Subject: Voicemail Message (18455550100 > Joel) 18455550100\r\n" +
+		"Mime-Version:  1.0\r\n" +
+		"Content-Type: audio/wav; name=\"MSG01642.WAV\"\r\n" +
+		"Content-Disposition: inline\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" +
+		base64.StdEncoding.EncodeToString(tinyWAV()) + "\r\n")
+	msg, err := parseMessage(raw)
+	if err != nil {
+		t.Fatalf("parseMessage: %v", err)
+	}
+	if msg.AudioFilename != "MSG01642.WAV" {
+		t.Errorf("AudioFilename = %q, want MSG01642.WAV", msg.AudioFilename)
+	}
+	if msg.CallerName != "" || msg.CallerNumber != "18455550100" {
+		t.Errorf("caller = %q / %q", msg.CallerName, msg.CallerNumber)
+	}
+	if msg.AudioFormat != "pcm" {
+		t.Errorf("audio format = %q, want pcm", msg.AudioFormat)
+	}
+}
+
+func TestAudioName(t *testing.T) {
+	cases := []struct {
+		name, disposition string
+		params            map[string]string
+		want              string
+	}{
+		{"disposition filename wins", `attachment; filename="A.WAV"`, map[string]string{"name": "B.WAV"}, "A.WAV"},
+		{"content-type name", "inline", map[string]string{"name": "MSG01642.WAV"}, "MSG01642.WAV"},
+		{"nothing named", "", map[string]string{}, defaultAudioName},
+		{"directory dropped", `attachment; filename="C:\\vm\\MSG1.WAV"`, nil, "MSG1.WAV"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := audioName(c.disposition, c.params); got != c.want {
+				t.Errorf("audioName = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
