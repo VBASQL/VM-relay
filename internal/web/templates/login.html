@@ -1,0 +1,11 @@
+{{template "head" .}}
+<div class="login">
+  <h1>vm-relay</h1>
+  <p class="muted">Sign in to the troubleshooting console.</p>
+  {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+  <form method="post" action="/login">
+    <label>Password<input type="password" name="password" autofocus autocomplete="current-password"></label>
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+</div>
+{{template "foot" .}}

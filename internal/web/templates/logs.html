@@ -1,0 +1,33 @@
+{{template "head" .}}
+<h1>Logs</h1>
+<div class="actions">
+  <form method="get" action="/logs" class="filters">
+    <label>Level
+      <select name="level" onchange="this.form.submit()">
+        {{$cur := .Level}}
+        <option value="" {{if eq $cur ""}}selected{{end}}>all</option>
+        <option value="DEBUG" {{if eq $cur "DEBUG"}}selected{{end}}>debug</option>
+        <option value="INFO" {{if eq $cur "INFO"}}selected{{end}}>info</option>
+        <option value="WARN" {{if eq $cur "WARN"}}selected{{end}}>warn</option>
+        <option value="ERROR" {{if eq $cur "ERROR"}}selected{{end}}>error</option>
+      </select>
+    </label>
+  </form>
+  <a class="button" href="/logs/download" download>Download recent</a>
+</div>
+<table class="list logs">
+  <thead><tr><th>Time</th><th>Level</th><th>Message</th><th>Fields</th></tr></thead>
+  <tbody>
+  {{range .Lines}}
+    <tr class="lvl-{{.Level}}">
+      <td>{{fmtTime .Time}}</td>
+      <td>{{.Level}}</td>
+      <td>{{.Message}}</td>
+      <td class="fields">{{.Attrs}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="4" class="muted">No log lines captured yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{template "foot" .}}

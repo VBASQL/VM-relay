@@ -1,0 +1,224 @@
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/joho/godotenv"
+	"github.com/vbasql/vm-relay/internal/apperr"
+)
+
+// Config is the whole validated configuration, grouped by the component that uses
+// each part. main.go passes each sub-struct to the component that needs it.
+type Config struct {
+	SiteName string
+
+	IMAP IMAP
+	API  API
+	UI   UI
+	Log  Log
+
+	MailboxLabel string
+	PollInterval time.Duration
+
+	Cutover         Cutover
+	RetryGiveUp     time.Duration
+	SendEnabled     bool
+	AlertNoSuccess  time.Duration
+	DataDir         string
+	AudioDir        string
+	AudioKeepDays   time.Duration
+	AudioMaxBytes   int64
+	HistoryKeepDays time.Duration
+	DiskMinFreeGB   int64
+
+	EnvPath string // where this came from, for logs and the UI
+}
+
+// IMAP holds everything the Avaya client needs.
+type IMAP struct {
+	Host       string
+	Port       int
+	CAFile     string
+	ServerName string // SNI / verification name when the cert does not name the IP
+	User       string
+	Password   string
+	Timeout    time.Duration
+}
+
+// Addr is host:port for dialling.
+func (i IMAP) Addr() string { return net.JoinHostPort(i.Host, strconv.Itoa(i.Port)) }
+
+// API holds everything the sender needs.
+type API struct {
+	URL            string
+	Token          string
+	Timeout        time.Duration
+	MaxSendsPerMin int
+	AudioFormat    AudioFormat
+	MailboxLabel   string // sent as the "mailbox" form field
+	SiteName       string // used in external_id
+	SendEnabled    bool
+	RetryGiveUp    time.Duration
+}
+
+// UI holds the web server's listen address and password.
+type UI struct {
+	Listen   string
+	Password string
+	Version  string // filled by main from build info
+}
+
+// Log holds logging configuration.
+type Log struct {
+	Level   string
+	Dir     string
+	Console bool // text to stderr as well as JSON to file (set for run --once / check)
+}
+
+// AudioFormat selects whether µ-law/A-law is converted before sending.
+type AudioFormat string
+
+// Audio format options for AUDIO_FORMAT.
+const (
+	AudioPCM      AudioFormat = "pcm"      // convert µ-law/A-law to 16-bit PCM
+	AudioOriginal AudioFormat = "original" // send the audio exactly as recorded
+)
+
+// CutoverMode is how the first run treats messages already in the mailbox.
+type CutoverMode int
+
+// Cutover modes for CUTOVER.
+const (
+	CutoverNewOnly CutoverMode = iota // mark pre-existing messages skipped
+	CutoverAll                        // send everything in the mailbox
+	CutoverSince                      // send messages received on/after Cutover.Since
+)
+
+// Cutover is the parsed CUTOVER setting.
+type Cutover struct {
+	Mode  CutoverMode
+	Since time.Time // valid only when Mode == CutoverSince
+}
+
+// Load reads and validates the .env file at path. On any problem it returns a
+// single Config-kind error naming every issue, so nothing starts with half-valid
+// settings.
+func Load(path string) (*Config, error) {
+	const op = "config.Load"
+	raw, err := godotenv.Read(path)
+	if err != nil {
+		return nil, apperr.New(apperr.Config, op, fmt.Errorf("read %s: %w", path, err))
+	}
+
+	v := &validator{raw: raw}
+	cfg := &Config{EnvPath: path}
+
+	cfg.SiteName = v.str("SITE_NAME", "hf-main")
+	// Why reject an IP as the site name: it ends up in external_id, and an IP can
+	// change while the site does not (01-Plan.md, .env.example comment).
+	if net.ParseIP(cfg.SiteName) != nil {
+		v.errf("SITE_NAME must be a site name, not an IP address (got %q)", cfg.SiteName)
+	}
+
+	cfg.IMAP = IMAP{
+		Host:       v.str("IMAP_HOST", "10.10.47.201"),
+		Port:       v.intRange("IMAP_PORT", 993, 1, 65535),
+		CAFile:     v.str("IMAP_CA_FILE", `C:\ProgramData\vm-relay\ipo-root.pem`),
+		ServerName: v.str("IMAP_SERVER_NAME", ""),
+		User:       v.str("IMAP_USER", "202"),
+		Password:   v.secret("IMAP_PASSWORD"),
+		Timeout:    time.Duration(v.intRange("API_TIMEOUT_SECONDS", 30, 1, 600)) * time.Second,
+	}
+	if cfg.IMAP.Host == "" {
+		v.errf("IMAP_HOST must be set")
+	}
+
+	cfg.MailboxLabel = v.str("MAILBOX_LABEL", cfg.IMAP.User)
+	cfg.PollInterval = time.Duration(v.intRange("POLL_SECONDS", 60, 5, 3600)) * time.Second
+
+	apiURL := v.str("API_URL", "https://voicemail-portal.mosaict.com/api/v1/voicemails")
+	// Why enforce https: the bearer token must never leave over plain HTTP.
+	if u, perr := url.Parse(apiURL); perr != nil || u.Scheme != "https" || u.Host == "" {
+		v.errf("API_URL must be an absolute https URL (got %q)", apiURL)
+	}
+
+	cfg.API = API{
+		URL:            apiURL,
+		Token:          v.secret("API_TOKEN"),
+		Timeout:        time.Duration(v.intRange("API_TIMEOUT_SECONDS", 30, 1, 600)) * time.Second,
+		MaxSendsPerMin: v.intRange("MAX_SENDS_PER_MINUTE", 10, 1, 600),
+		AudioFormat:    v.audioFormat("AUDIO_FORMAT", AudioPCM),
+		MailboxLabel:   cfg.MailboxLabel,
+		SiteName:       cfg.SiteName,
+	}
+
+	cfg.Cutover = v.cutover("CUTOVER")
+	cfg.RetryGiveUp = time.Duration(v.intRange("RETRY_GIVE_UP_HOURS", 24, 1, 24*30)) * time.Hour
+	cfg.SendEnabled = v.boolean("SEND_ENABLED", false)
+	cfg.API.SendEnabled = cfg.SendEnabled
+	cfg.API.RetryGiveUp = cfg.RetryGiveUp
+
+	cfg.DataDir = v.str("DATA_DIR", `C:\ProgramData\vm-relay\data`)
+	cfg.AudioDir = filepath.Join(cfg.DataDir, "audio")
+	cfg.AudioKeepDays = time.Duration(v.intRange("AUDIO_KEEP_DAYS", 7, 1, 3650)) * 24 * time.Hour
+	cfg.AudioMaxBytes = int64(v.intRange("AUDIO_MAX_MB", 1024, 1, 1<<20)) * 1024 * 1024
+	cfg.HistoryKeepDays = time.Duration(v.intRange("HISTORY_KEEP_DAYS", 90, 1, 3650)) * 24 * time.Hour
+	cfg.DiskMinFreeGB = int64(v.intRange("DISK_MIN_FREE_GB", 5, 0, 1<<20))
+	cfg.AlertNoSuccess = time.Duration(v.intRange("ALERT_NO_SUCCESS_MINUTES", 15, 1, 10080)) * time.Minute
+
+	cfg.UI = UI{
+		Listen:   v.str("UI_LISTEN", "127.0.0.1:8765"),
+		Password: v.secret("UI_PASSWORD"),
+	}
+	if _, _, perr := net.SplitHostPort(cfg.UI.Listen); perr != nil {
+		v.errf("UI_LISTEN must be host:port (got %q)", cfg.UI.Listen)
+	}
+
+	cfg.Log = Log{
+		Level: v.logLevel("LOG_LEVEL", "info"),
+		Dir:   filepath.Join(filepath.Dir(cfg.DataDir), "logs"),
+	}
+
+	if len(v.errs) > 0 {
+		return nil, apperr.New(apperr.Config, op, fmt.Errorf("%d problem(s) in %s:\n  - %s",
+			len(v.errs), path, strings.Join(v.errs, "\n  - ")))
+	}
+	return cfg, nil
+}
+
+// RequireRuntime adds the checks that only matter when actually running (as
+// opposed to parsing): secrets and the certificate must be present. check and the
+// service call this; tests that only parse do not.
+//
+// Why separate: config.Load validates shape so the UI and `version` work even
+// with an incomplete .env, while running needs the live credentials.
+func (c *Config) RequireRuntime() error {
+	const op = "config.RequireRuntime"
+	var problems []string
+	if c.IMAP.Password == "" {
+		problems = append(problems, "IMAP_PASSWORD is empty (the mailbox voicemail code)")
+	}
+	if c.UI.Password == "" {
+		problems = append(problems, "UI_PASSWORD is empty (the web UI would be unprotected)")
+	}
+	if c.SendEnabled && c.API.Token == "" {
+		problems = append(problems, "API_TOKEN is empty but SEND_ENABLED=true")
+	}
+	if c.IMAP.CAFile != "" {
+		if _, err := os.Stat(c.IMAP.CAFile); err != nil {
+			problems = append(problems, fmt.Sprintf("IMAP_CA_FILE not readable: %v", err))
+		}
+	}
+	if len(problems) > 0 {
+		return apperr.New(apperr.Config, op, fmt.Errorf("%d problem(s):\n  - %s",
+			len(problems), strings.Join(problems, "\n  - ")))
+	}
+	return nil
+}

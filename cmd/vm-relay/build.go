@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/vbasql/vm-relay/internal/app"
+	"github.com/vbasql/vm-relay/internal/avaya"
+	"github.com/vbasql/vm-relay/internal/config"
+	"github.com/vbasql/vm-relay/internal/logx"
+	"github.com/vbasql/vm-relay/internal/outbox"
+	"github.com/vbasql/vm-relay/internal/sender"
+	"github.com/vbasql/vm-relay/internal/storage"
+	"github.com/vbasql/vm-relay/internal/web"
+	"github.com/vbasql/vm-relay/internal/winsvc"
+)
+
+const serviceName = "vm-relay"
+
+// application holds the wired components and knows how to close them.
+type application struct {
+	cfg    *config.Config
+	logger *logx.Logger
+	box    *outbox.Store
+	src    *avaya.IMAPSource
+	snd    *sender.Sender
+	audio  *storage.DiskStore
+	alerts *app.AlertSet
+	relay  *app.Relay
+	runner *app.Runner
+	web    *web.Server
+	closed []func() error
+}
+
+// buildOptions tune how the app is wired for a given command.
+type buildOptions struct {
+	console  bool // also log readable text to stderr (run --once, check, status)
+	eventLog bool // add the Windows event-log sink (service mode)
+}
+
+// buildApp constructs every component from cfg. The caller closes it with Close.
+func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
+	logCfg := cfg.Log
+	logCfg.Console = opts.console
+
+	var extra []slog.Handler
+	var closers []func() error
+	if opts.eventLog {
+		if h, closer, err := winsvc.EventLogHandler(serviceName, parseLevel(cfg.Log.Level)); err == nil && h != nil {
+			extra = append(extra, h)
+			closers = append(closers, closer.Close)
+		}
+	}
+
+	logger, err := logx.New(logCfg, version, extra...)
+	if err != nil {
+		return nil, err
+	}
+	closers = append(closers, logger.Close)
+
+	box, err := outbox.Open(cfg.DataDir, logger.Logger)
+	if err != nil {
+		return nil, closeAllOnError(closers, err)
+	}
+	closers = append(closers, box.Close)
+
+	audioStore, err := storage.NewDiskStore(cfg.AudioDir, logger.Logger)
+	if err != nil {
+		return nil, closeAllOnError(closers, err)
+	}
+
+	src, err := avaya.NewIMAPSource(cfg.IMAP, logger.Logger)
+	if err != nil {
+		return nil, closeAllOnError(closers, err)
+	}
+	closers = append(closers, src.Close)
+
+	snd := sender.New(cfg.API, http.DefaultTransport, logger.Logger)
+
+	clock := app.SystemClock{}
+	alerts := app.NewAlertSet(clock, func(a app.Alert) {
+		// Every newly raised alert reaches the event log exactly once.
+		if a.Level == app.AlertError {
+			logger.Error("alert raised", "alert", a.Key, "message", a.Message)
+		} else {
+			logger.Warn("alert raised", "alert", a.Key, "message", a.Message)
+		}
+	})
+
+	relay := app.NewRelay(src, box, snd, audioStore, storage.NewDisk(), clock, alerts,
+		logger.Logger, settingsFrom(cfg), cfg.DataDir)
+	runner := app.NewRunner(relay, cfg.PollInterval, logger.Logger)
+
+	tester := newChecker(cfg, src, snd)
+	ui := web.New(cfg, box, audioStore, storage.NewDisk(), relay, runner, alerts, logger.Ring, tester, logger.Logger)
+
+	return &application{
+		cfg: cfg, logger: logger, box: box, src: src, snd: snd, audio: audioStore,
+		alerts: alerts, relay: relay, runner: runner, web: ui, closed: closers,
+	}, nil
+}
+
+// Close releases every resource in reverse order.
+func (a *application) Close() {
+	for i := len(a.closed) - 1; i >= 0; i-- {
+		if err := a.closed[i](); err != nil {
+			// We are shutting down; report but keep closing the rest.
+			a.logger.Warn("close failed", "err", err.Error())
+		}
+	}
+}
+
+// run starts the UI and the cycle loop, blocking until ctx is cancelled.
+func (a *application) run(ctx context.Context) error {
+	go func() {
+		if err := a.web.Serve(ctx); err != nil {
+			a.logger.Error("ui server stopped", "err", err.Error())
+		}
+	}()
+	a.logger.Info("service started", "version", version, "env", a.cfg.EnvPath,
+		"send_enabled", a.cfg.SendEnabled, "mailbox", a.cfg.MailboxLabel)
+	a.runner.Run(ctx)
+	return nil
+}
+
+// settingsFrom maps the validated config onto the app's minimal Settings.
+func settingsFrom(cfg *config.Config) app.Settings {
+	return app.Settings{
+		SiteName:         cfg.SiteName,
+		Mailbox:          cfg.MailboxLabel,
+		MaxSendsPerMin:   cfg.API.MaxSendsPerMin,
+		SendEnabled:      cfg.SendEnabled,
+		Cutover:          cutoverFrom(cfg.Cutover),
+		RetryGiveUp:      cfg.RetryGiveUp,
+		AudioKeep:        cfg.AudioKeepDays,
+		AudioMaxBytes:    cfg.AudioMaxBytes,
+		HistoryKeep:      cfg.HistoryKeepDays,
+		DiskMinFreeBytes: cfg.DiskMinFreeGB * 1024 * 1024 * 1024,
+		AlertNoSuccess:   cfg.AlertNoSuccess,
+	}
+}
+
+func cutoverFrom(c config.Cutover) app.CutoverPolicy {
+	switch c.Mode {
+	case config.CutoverAll:
+		return app.CutoverPolicy{Mode: app.CutoverAll}
+	case config.CutoverSince:
+		return app.CutoverPolicy{Mode: app.CutoverSince, Since: c.Since}
+	default:
+		return app.CutoverPolicy{Mode: app.CutoverNewOnly}
+	}
+}
+
+func parseLevel(s string) slog.Level {
+	switch s {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func closeAllOnError(closers []func() error, cause error) error {
+	for i := len(closers) - 1; i >= 0; i-- {
+		_ = closers[i]()
+	}
+	return cause
+}
+
+// resolveEnvPath picks the .env path: the --env flag, else ./dev.env when it
+// exists (developer convenience), else the standard ProgramData location.
+func resolveEnvPath(flagVal string) string {
+	if flagVal != "" {
+		return flagVal
+	}
+	if _, err := os.Stat("dev.env"); err == nil {
+		return "dev.env"
+	}
+	return filepath.FromSlash(`C:\ProgramData\vm-relay\.env`)
+}
+
+// loadConfig loads and validates the config at the resolved path.
+func loadConfig(flagVal string) (*config.Config, error) {
+	path := resolveEnvPath(flagVal)
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, fmt.Errorf("load config %s: %w", path, err)
+	}
+	cfg.UI.Version = version
+	return cfg, nil
+}
