@@ -44,6 +44,44 @@ function Get-Asset($name, $out) {
   }
 }
 
+$TrayTask = 'vm-relay tray'
+
+# Stops every running tray (any user). Used before swapping the binary.
+function Stop-Tray {
+  Get-CimInstance Win32_Process -Filter "Name='vm-relay.exe'" |
+    Where-Object { $_.CommandLine -match '\stray(\s|$)' } |
+    ForEach-Object {
+      Log "Stopping tray (pid $($_.ProcessId))"
+      Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null
+    }
+}
+
+# Registers the tray to start at every sign-in and keeps it running.
+#
+# Why a scheduled task for the Administrators group with highest privileges:
+# the tray reads UI_PASSWORD from .env, which is locked to Administrators and
+# SYSTEM, so it must run elevated. A task can do that at sign-in with no UAC
+# prompt; a Startup-folder shortcut or Run key cannot.
+# Keeping it running: the sign-in trigger repeats every 5 minutes and
+# MultipleInstances=IgnoreNew skips the run while a tray is already up, so a
+# crashed or quit tray is back within 5 minutes. (Task Scheduler's own
+# "restart on failure" only covers a failed launch, not a later crash.)
+function Register-Tray {
+  $action    = New-ScheduledTaskAction -Execute $ExePath -Argument "tray --env `"$EnvPath`""
+  $trigger   = New-ScheduledTaskTrigger -AtLogOn
+  $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+                          -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
+  $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest   # BUILTIN\Administrators
+  $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                 -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+                 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName $TrayTask -Action $action -Trigger $trigger `
+    -Principal $principal -Settings $settings -Force | Out-Null
+  Log "Registered tray task '$TrayTask' (starts at sign-in; restarted within 5 min if it stops)"
+  Start-ScheduledTask -TaskName $TrayTask
+  Log 'Started the tray for signed-in administrators'
+}
+
 function Require-Admin {
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
   $p  = New-Object Security.Principal.WindowsPrincipal($id)
@@ -98,6 +136,9 @@ try {
     Log 'Stopping service'
     Stop-Service -Name $ServiceName -Force
   }
+  # A running tray holds vm-relay.exe open, which would block the swap below.
+  # Step 4b starts it again.
+  Stop-Tray
   if (Test-Path $ExePath) {
     Copy-Item -Path $ExePath -Destination $PrevPath -Force
     Log 'Kept previous binary as vm-relay.prev.exe'
@@ -122,6 +163,11 @@ try {
     Log 'Registering the Windows service (auto-start, restart on failure)'
     & $ExePath install --name $ServiceName --env $EnvPath
   }
+
+  # 4b. Tray: registered before the service starts, because on a first install
+  # the service cannot start until .env is filled in, and that stops this script.
+  Register-Tray
+
   Log 'Starting service'
   Start-Service -Name $ServiceName
 
@@ -139,7 +185,7 @@ try {
     Write-Host "  4. Open http://localhost:8765 and sign in with UI_PASSWORD."
     Write-Host "  5. When ready, set SEND_ENABLED=true and Restart-Service $ServiceName."
     Write-Host ''
-    Write-Host "Optional tray icon (per-user): & '$ExePath' tray" -ForegroundColor DarkCyan
+    Write-Host "The tray icon starts at every sign-in (task '$TrayTask'); it shows once UI_PASSWORD is set." -ForegroundColor DarkCyan
   }
 }
 finally {

@@ -199,8 +199,11 @@ vm-relay is built to run unattended:
 
 Because a Windows service runs in session 0 and cannot draw a tray icon, the tray
 is a separate per-user process (`vm-relay tray`) that talks to the service over its
-local UI. Add it to the user's Startup folder to have it appear at sign-in; the
-service keeps running whether or not the tray is open.
+local UI. The installer registers it as the scheduled task `vm-relay tray`. It starts
+at every sign-in for members of Administrators, elevated with no UAC prompt, because
+it reads `UI_PASSWORD` from the locked `.env`. It is started again within 5 minutes
+if it stops. The service keeps running whether or not the tray is open. To remove
+it: `Unregister-ScheduledTask 'vm-relay tray' -Confirm:$false`.
 
 ---
 
