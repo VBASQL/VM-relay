@@ -46,14 +46,34 @@ function Get-Asset($name, $out) {
 
 $TrayTask = 'vm-relay tray'
 
-# Stops every running tray (any user). Used before swapping the binary.
+# Stops every running tray (any user) and waits until each has exited.
+# Why wait: Terminate returns before the process is gone, and until it is, its
+# vm-relay.exe stays locked and the binary swap fails.
 function Stop-Tray {
-  Get-CimInstance Win32_Process -Filter "Name='vm-relay.exe'" |
-    Where-Object { $_.CommandLine -match '\stray(\s|$)' } |
-    ForEach-Object {
-      Log "Stopping tray (pid $($_.ProcessId))"
-      Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null
+  $trays = @(Get-CimInstance Win32_Process -Filter "Name='vm-relay.exe'" |
+    Where-Object { $_.CommandLine -match '\stray(\s|$)' })
+  foreach ($p in $trays) {
+    Log "Stopping tray (pid $($p.ProcessId))"
+    Invoke-CimMethod -InputObject $p -MethodName Terminate | Out-Null
+  }
+  if ($trays.Count -gt 0) {
+    Wait-Process -Id ($trays | ForEach-Object { $_.ProcessId }) -Timeout 15 -ErrorAction SilentlyContinue
+  }
+}
+
+# Copies a file, retrying for up to ~20 s while the destination is still locked
+# (a just-stopped service or tray can hold the exe open for a moment).
+function Copy-WithRetry($from, $to) {
+  for ($i = 1; $i -le 10; $i++) {
+    try {
+      Copy-Item -Path $from -Destination $to -Force -ErrorAction Stop
+      return
+    } catch {
+      if ($i -eq 10) { throw }
+      Log "Binary is still in use, retrying ($i/10)"
+      Start-Sleep -Seconds 2
     }
+  }
 }
 
 # Registers the tray to start at every sign-in and keeps it running.
@@ -143,7 +163,17 @@ try {
     Copy-Item -Path $ExePath -Destination $PrevPath -Force
     Log 'Kept previous binary as vm-relay.prev.exe'
   }
-  Copy-Item -Path $exeTmp -Destination $ExePath -Force
+  try {
+    Copy-WithRetry $exeTmp $ExePath
+  } catch {
+    # Never leave the relay down: the old binary is still in place, start it.
+    Log "Could not replace the binary: $($_.Exception.Message)"
+    if ($svc) {
+      Log 'Restarting the service on the previous version'
+      Start-Service -Name $ServiceName
+    }
+    throw 'Update failed; the previous version is still running. Close anything using vm-relay.exe and run the installer again.'
+  }
   Log "Installed binary to $ExePath"
 
   # 3. First install: data dir, locked .env, free-space note.
