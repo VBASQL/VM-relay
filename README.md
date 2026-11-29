@@ -1,0 +1,281 @@
+# vm-relay
+
+Relays voicemails from **Avaya IP Office Voicemail Pro** to **Lustigman's voicemail API**.
+
+vm-relay runs as a Windows service on a PC inside the office network. Every 60 seconds it reads new voicemails from Voicemail Pro over IMAP (read-only), keeps a local record and audio copy of each one, and uploads it to Lustigman's API. A local web page shows every voicemail, its delivery status, retries and errors, and can play the audio.
+
+- One `.exe`, no runtime to install
+- Never changes anything in Avaya: messages stay "new" on the phones
+- Each voicemail delivered once, with automatic retries
+- Every step logged; each failure reported as one error with its full cause
+- All settings in one `.env` file; the same `.exe` works for any site or mailbox
+
+---
+
+## How it works
+
+```
+[Office LAN]                                                          [Internet]
+IP Office ──calls──▶ Voicemail Pro (UMS IMAP, port 993)
+                           ▲
+                           │ IMAP over TLS, read-only
+                           │
+Utility PC: vm-relay service
+  IMAP poller ──▶ Outbox (SQLite + WAV copies) ──▶ Sender ──HTTPS POST──▶ Lustigman API
+  Web UI (localhost:8765) reads the outbox
+```
+
+Each cycle:
+
+1. Logs in to Voicemail Pro over IMAP with a verified TLS certificate and opens the mailbox **read-only**.
+2. Checks the mailbox's UIDVALIDITY. If it changed (the mailbox was rebuilt), sending pauses and an alert is raised instead of re-sending everything.
+3. Downloads each new message with `BODY.PEEK`, which doesn't mark it read. It then parses the caller, time and duration, saves the WAV locally, and records the message in the outbox.
+4. Uploads due messages one at a time, at most `MAX_SENDS_PER_MINUTE`, as `multipart/form-data` with the audio as 16-bit PCM WAV. µ-law and A-law recordings are converted first.
+5. Cleans up old local audio copies.
+
+Only connections from the PC outward are used: PC → Avaya and PC → API. Nothing on the LAN is exposed to the internet.
+
+### Message states
+
+| State | Meaning | What happens next |
+| --- | --- | --- |
+| `new` | Found, not yet sent | Sent this cycle |
+| `delivered` | API returned 2xx (or 409) | Done |
+| `retrying` | Timeout, network error, 429 or 5xx | Retried after 1, 2, 5, 15, 30 min, then hourly, for up to 24 h |
+| `failed` | Other 4xx, or 24 h of retries | Alert; can be re-sent from the UI |
+| `skipped` | Already in the mailbox when vm-relay first went live | Can be sent manually from the UI |
+
+Each voicemail's `external_id` is `avaya:<SITE_NAME>:<mailbox>:<uidvalidity>:<uid>`, and retries always reuse it.
+
+---
+
+## Requirements
+
+| Item | Detail |
+| --- | --- |
+| PC | Windows 10/11 or Windows Server, 64-bit, on the same network as Voicemail Pro, always on |
+| Disk | At least 5 GB free; audio copies use up to `AUDIO_MAX_MB` (default 1 GB) |
+| Network | TCP 993 to the Voicemail Pro server; outbound HTTPS (443) to the API |
+| Avaya | UMS enabled on the mailbox, with a voicemail code set (the IMAP password). For a hunt group: UMS enabled on the group and a UMS Web Services license |
+| Certificate | The IP Office root certificate (export it from Web Manager), so TLS can be verified |
+| API | A bearer token from Lustigman |
+
+---
+
+## Install
+
+Open **PowerShell as Administrator** and run:
+
+```powershell
+irm https://raw.githubusercontent.com/<org>/vm-relay/main/install.ps1 | iex
+```
+
+The installer:
+
+1. Downloads the latest `vm-relay.exe` and `checksums.txt` from GitHub Releases, and stops if the SHA-256 checksum doesn't match.
+2. Installs the program to `C:\Program Files\vm-relay\`, keeping the previous version as `vm-relay.prev.exe`.
+3. On the first install, creates `C:\ProgramData\vm-relay\` with a `.env` copied from `.env.example`, locked to Administrators and the service. It also shows free disk space.
+4. Registers and starts the `vm-relay` Windows service (automatic start, restart after 1 minute on failure).
+5. Runs `vm-relay check`.
+
+Updates never touch `.env`, the outbox or the audio copies. If a new version adds settings, the installer lists them so you can add them to `.env`.
+
+### Install a specific version (to pin or roll back)
+
+```powershell
+$env:VMR_VERSION='v1.0.0'; irm https://raw.githubusercontent.com/<org>/vm-relay/main/install.ps1 | iex
+```
+
+---
+
+## First run
+
+1. Edit `C:\ProgramData\vm-relay\.env`. At minimum, set `IMAP_USER`, `IMAP_PASSWORD`, `MAILBOX_LABEL`, `API_TOKEN` and `UI_PASSWORD`.
+2. Copy the IP Office root certificate to `C:\ProgramData\vm-relay\ipo-root.pem`.
+3. Leave `SEND_ENABLED=false` for now, so it runs as a dry run.
+4. Restart the service, then check the connection:
+
+   ```powershell
+   Restart-Service vm-relay
+   vm-relay check
+   ```
+
+   `check` must report the certificate as OK, the login as OK, the mailbox with its message count, and the API as reachable. It sends nothing.
+5. Open `http://localhost:8765`. Confirm that the messages are listed with the correct caller, time and duration, that the audio plays, and that on the phone the messages are still "new".
+6. **Go live:** let Lustigman know you're starting (there is no sandbox), set `SEND_ENABLED=true`, run `Restart-Service vm-relay`, and watch the first sends in the UI.
+
+On the first live run, messages already in the mailbox are marked `skipped` (`CUTOVER=new-only`), and only new voicemails are sent.
+
+### Switching mailboxes (e.g. from test mailbox 202 to production group 200)
+
+1. Change `IMAP_USER` and `IMAP_PASSWORD` to the new mailbox's login, and `MAILBOX_LABEL` to `200`.
+2. Set `SEND_ENABLED=false`, restart, and run `vm-relay check`.
+3. Check the dry run in the UI, then set `SEND_ENABLED=true` and restart.
+
+---
+
+## Configuration
+
+All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after changing it. Invalid or missing values stop the service from starting, and every problem is listed at once in the event log and in `vm-relay check`.
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `SITE_NAME` | `hf-main` | Site name used in `external_id`. Don't use the IP address |
+| `IMAP_HOST` | `10.10.47.201` | Voicemail Pro server |
+| `IMAP_PORT` | `993` | IMAP over TLS |
+| `IMAP_CA_FILE` | `C:\ProgramData\vm-relay\ipo-root.pem` | IP Office root certificate used to verify TLS |
+| `IMAP_SERVER_NAME` | *(empty)* | Name on the server certificate, if it isn't the IP address |
+| `IMAP_USER` | `202` | Mailbox login (for a hunt group, usually the group name) |
+| `IMAP_PASSWORD` | *(empty)* | Mailbox voicemail code |
+| `MAILBOX_LABEL` | `202` | Value sent to the API as `mailbox` |
+| `POLL_SECONDS` | `60` | Time between cycles |
+| `API_URL` | `https://voicemail-portal.mosaict.com/api/v1/voicemails` | Lustigman endpoint |
+| `API_TOKEN` | *(empty)* | Bearer token |
+| `API_TIMEOUT_SECONDS` | `30` | Per-request timeout |
+| `MAX_SENDS_PER_MINUTE` | `10` | Upload rate limit |
+| `AUDIO_FORMAT` | `pcm` | `pcm` converts µ-law/A-law to 16-bit PCM; `original` sends the audio as recorded |
+| `CUTOVER` | `new-only` | `new-only`, `all`, or `since:YYYY-MM-DD` |
+| `RETRY_GIVE_UP_HOURS` | `24` | Stop retrying after this long |
+| `SEND_ENABLED` | `false` | `false` is a dry run: find and save, never upload |
+| `DATA_DIR` | `C:\ProgramData\vm-relay\data` | Outbox database and audio copies |
+| `AUDIO_KEEP_DAYS` | `7` | Delete audio copies of delivered voicemails after this many days |
+| `AUDIO_MAX_MB` | `1024` | Size cap for audio copies; the oldest delivered copies are deleted first |
+| `HISTORY_KEEP_DAYS` | `90` | Keep message history (without audio) this long |
+| `DISK_MIN_FREE_GB` | `5` | Warn when free disk space drops below this |
+| `UI_LISTEN` | `127.0.0.1:8765` | UI address. `0.0.0.0:8765` allows access from the LAN |
+| `UI_PASSWORD` | *(empty)* | Password for the UI |
+| `ALERT_NO_SUCCESS_MINUTES` | `15` | Alert when nothing has succeeded for this long |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+
+Undelivered audio is never deleted, even when it's over the cap; vm-relay raises an alert instead.
+
+---
+
+## Troubleshooting UI
+
+Open `http://localhost:8765` on the PC and sign in with `UI_PASSWORD`.
+
+| Page | Shows | Actions |
+| --- | --- | --- |
+| Dashboard | Service status, last success, last Avaya login, counts by state, audio storage vs cap, free disk space, alerts | Pause or resume sending; run a cycle now |
+| Messages | Every voicemail: received time, caller, mailbox, duration, state, sent time, attempts, last error | Filter by state and date; search by number |
+| Message details | Fields sent, raw Avaya headers, audio format, each attempt with its time, HTTP status, response and the full error chain | Play or download the audio; Resend; Mark skipped |
+| Logs | The last 1,000 log lines | Filter by level; download |
+| Settings | Current settings (secrets masked), version | Test the Avaya login; test the API |
+
+---
+
+## Commands
+
+Run these in PowerShell on the PC (as Administrator for `install`/`uninstall`).
+
+| Command | Does |
+| --- | --- |
+| `vm-relay check` | Tests the certificate, the Avaya login, the mailbox and the API; sends nothing |
+| `vm-relay run --once` | Runs one cycle in the foreground, with logs on screen |
+| `vm-relay status` | Shows counts by state, the last success and any alerts |
+| `vm-relay version` | Shows the version, commit and build date |
+| `vm-relay install --name <name> --env <path>` | Installs an extra instance (e.g. a second mailbox) with its own `.env`, data and UI port |
+| `vm-relay uninstall [--purge]` | Removes the service; `--purge` also deletes data and settings |
+
+Service control: `Start-Service vm-relay`, `Stop-Service vm-relay`, `Restart-Service vm-relay`.
+
+---
+
+## Logs
+
+| Where | What |
+| --- | --- |
+| `C:\ProgramData\vm-relay\logs\vm-relay.log` | Everything, as JSON lines; rotated at 10 MB, kept 30 days |
+| Windows Event Viewer → Application, source `vm-relay` | Warnings and errors |
+| UI → Logs | The last 1,000 lines |
+
+Each failure is logged once, with the whole chain from the step that failed down to the root cause:
+
+```
+ERROR delivery failed cycle=412 mailbox=200 uid=1635 external_id=avaya:hf-main:200:1234:1635
+  attempt=3 kind=Retryable next_retry=09:19:02
+  err="deliver avaya:hf-main:200:1234:1635: sender.Upload: POST voicemail-portal.mosaict.com:
+       read response: connection reset by peer"
+```
+
+Passwords, codes and tokens are never logged. Caller numbers are masked to their last 4 digits.
+
+---
+
+## Common problems
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `check`: certificate signed by unknown authority | Wrong or missing IP Office root certificate | Export it again from Web Manager into `IMAP_CA_FILE` |
+| `check`: certificate is valid for a name, not the IP | The certificate names the server by hostname | Set `IMAP_SERVER_NAME` to that name |
+| `check`: login failed | Wrong code, UMS not enabled, or (for a hunt group) wrong login name or no license | Check the mailbox's UMS setting and voicemail code; try the group name as `IMAP_USER` |
+| Messages listed but nothing sent | Dry run is on | Set `SEND_ENABLED=true` and restart |
+| Messages `failed` with HTTP 401 | Token wrong or revoked | Update `API_TOKEN` and restart; re-send from the UI |
+| Messages `retrying` | API or network unreachable | Retries continue automatically; check the error chain in the message details |
+| Banner: mailbox changed (UIDVALIDITY) | Mailbox rebuilt, restored or the server upgraded | Check for real new messages in the UI, then acknowledge the banner to re-baseline |
+| Banner: no success in 15 minutes | PC network, Avaya or API down | Run `vm-relay check` to see which part fails |
+| Banner: low disk space | Less than `DISK_MIN_FREE_GB` free | Free space on the PC, or lower `AUDIO_MAX_MB` / `AUDIO_KEEP_DAYS` |
+
+---
+
+## Security
+
+- TLS is verified on both connections and can't be disabled.
+- Avaya is opened read-only; vm-relay never marks, moves or deletes messages.
+- HTTP redirects are never followed, so the token can't be sent to another host.
+- `.env` is readable only by Administrators and the service.
+- The UI listens on `127.0.0.1` by default and requires a password.
+- Voicemail audio and caller details are customer data. Local copies are kept only as long as the settings allow.
+
+---
+
+## Development
+
+Requires the Go version pinned in `go.mod`, plus `golangci-lint`.
+
+```bash
+go test -race ./...                                    # all tests
+golangci-lint run                                      # lint
+go run ./cmd/vm-relay run --once --env ./dev.env       # one cycle locally
+GOOS=windows GOARCH=amd64 go build -trimpath -o dist/vm-relay.exe ./cmd/vm-relay
+```
+
+### Project layout
+
+```
+cmd/vm-relay/        entry point: builds and wires every component
+internal/app/        the cycle (business rules, behind interfaces)
+internal/config/     .env loading and validation
+internal/avaya/      IMAP read-only client, header parsing
+internal/audio/      WAV parsing, µ-law/A-law → PCM
+internal/outbox/     SQLite store: states, attempts, history
+internal/sender/     multipart upload, throttle, response handling
+internal/storage/    local audio copies and cleanup
+internal/web/        troubleshooting UI
+internal/winsvc/     Windows service and event log
+internal/logx/       logging, rotation, redaction
+internal/apperr/     error kinds
+docs/                REFERENCES.md, lustigman-api.md, plan and build guide
+testdata/            scrubbed sample Avaya messages
+```
+
+Code standards (dependency injection, error wrapping, logging and comments) are in `docs/02-Build-Guide.md`.
+
+### Releasing
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+GitHub Actions runs the tests and publishes `vm-relay.exe`, `checksums.txt`, `install.ps1` and `.env.example` as a GitHub Release. Then run the install command on the PC to update.
+
+---
+
+## Documentation
+
+- `docs/01-Plan.md`: decisions, behavior, test plan
+- `docs/02-Build-Guide.md`: how the code is built and released
+- `docs/03-Lustigman-Answers.md`: agreements with the API owner
+- `docs/lustigman-api.md`: the receiving API's contract
+- `docs/REFERENCES.md`: RFCs and Avaya documentation cited in the code
