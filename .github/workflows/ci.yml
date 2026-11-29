@@ -17,8 +17,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -26,8 +24,17 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go vet ./...
-      - run: go build ./...
-      - run: go test -race -cover ./...
+      # Prove the static, no-C-compiler build the release ships (CGO off).
+      - name: Static build
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+      # The race detector needs cgo; the runners have a C compiler, and the
+      # pure-Go SQLite driver still compiles with cgo enabled.
+      - name: Test (race)
+        run: go test -race -cover ./...
+        env:
+          CGO_ENABLED: "1"
 
   lint:
     runs-on: ubuntu-latest
