@@ -3,7 +3,7 @@
 param(
   [string]$ImapUser = '202',
   [string]$Mailbox  = '202',
-  [string]$CertPath = '',          # path to the IP Office root cert (.pem) to copy in
+  [string]$CertPath = '',          # optional: IP Office root cert (.pem) to copy in; omit to use the Windows store
   [switch]$Send                    # omit = dry run (SEND_ENABLED=false)
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +21,8 @@ $values = [ordered]@{
   API_URL       = 'https://mbql4pgg-9000.use.devtunnels.ms/api/v1/voicemails'
   API_TOKEN     = 'test-token'
   UI_PASSWORD   = $uiPw
+  # Empty = trust the Windows certificate store; a path = trust only that file.
+  IMAP_CA_FILE  = $(if ($CertPath) { Join-Path $env:ProgramData 'vm-relay\ipo-root.pem' } else { '' })
   SEND_ENABLED  = $(if ($Send) { 'true' } else { 'false' })
 }
 
