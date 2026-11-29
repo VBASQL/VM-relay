@@ -71,12 +71,15 @@ func parseMessage(raw []byte) (app.RawMessage, error) {
 // parseCaller extracts the caller's name and number from Avaya's From header,
 // falling back to the Subject. See doc.go for why the raw header is read.
 func parseCaller(rawFrom, rawSubject string) (name, number string) {
-	sender := strings.TrimSpace(rawFrom)
-	sender = strings.Trim(sender, `"`)
+	// Why decode first: Voicemail Pro sends the whole From as one RFC 2047 encoded
+	// word whose text is itself quoted, e.g. =?utf-8?B?IjE4NDU1NTUwMTAwIg==?= is
+	// `"18455550100"`. Matching the patterns below against the encoded form never
+	// succeeds, so the quotes and the "(number)" leaked into caller_name.
+	sender := unquote(decodeWord(rawFrom))
 
 	// 1. Avaya's own format: Name (number).
 	if m := reNameNumber.FindStringSubmatch(sender); m != nil {
-		return decodeWord(strings.TrimSpace(m[1])), cleanNumber(m[2])
+		return cleanName(m[1]), cleanNumber(m[2])
 	}
 	// 2. A bare number.
 	if reAllDigits.MatchString(sender) {
@@ -85,7 +88,7 @@ func parseCaller(rawFrom, rawSubject string) (name, number string) {
 	// 3. Display <local@host>: use the display as the name, the local part as the
 	//    number when it is digits.
 	if m := reAngleAddr.FindStringSubmatch(sender); m != nil {
-		display := decodeWord(strings.TrimSpace(m[1]))
+		display := cleanName(m[1])
 		local := m[2]
 		if at := strings.IndexByte(local, '@'); at >= 0 {
 			local = local[:at]
@@ -98,7 +101,26 @@ func parseCaller(rawFrom, rawSubject string) (name, number string) {
 	// 4. Anything else: treat the whole From as a name, hunt the Subject for a
 	//    trailing number. Withheld caller ID yields an empty number, which is fine
 	//    because the API's number field is optional.
-	return decodeWord(sender), subjectNumber(rawSubject)
+	return cleanName(sender), subjectNumber(rawSubject)
+}
+
+// cleanName tidies a display name: it strips quotes, drops a trailing
+// "(number)" Avaya appends, and returns "" when what is left is only a number
+// (that is caller ID, not a name, and already goes in caller_number).
+func cleanName(s string) string {
+	s = unquote(s)
+	if m := reNameNumber.FindStringSubmatch(s); m != nil {
+		s = unquote(m[1])
+	}
+	if reAllDigits.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// unquote trims whitespace and surrounding double quotes.
+func unquote(s string) string {
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"`))
 }
 
 func subjectNumber(subject string) string {
