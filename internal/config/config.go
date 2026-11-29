@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"net/url"
@@ -112,9 +113,16 @@ type Cutover struct {
 // settings.
 func Load(path string) (*Config, error) {
 	const op = "config.Load"
-	raw, err := godotenv.Read(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, apperr.New(apperr.Config, op, fmt.Errorf("read %s: %w", path, err))
+	}
+	// Why strip a UTF-8 byte-order mark: Windows PowerShell 5.1 and Notepad add one
+	// when saving "UTF-8", and godotenv rejects it as a bad variable name.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	raw, err := godotenv.Unmarshal(string(data))
+	if err != nil {
+		return nil, apperr.New(apperr.Config, op, fmt.Errorf("parse %s: %w", path, err))
 	}
 
 	v := &validator{raw: raw}

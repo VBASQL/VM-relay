@@ -105,3 +105,15 @@ func TestRedactedMasksSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A .env saved by Windows PowerShell 5.1 or Notepad starts with a UTF-8 BOM.
+func TestLoadAcceptsUTF8BOM(t *testing.T) {
+	p := writeEnv(t, "\xef\xbb\xbf# --- Site ---\nSITE_NAME=hf-main\nIMAP_USER=202\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load with BOM: %v", err)
+	}
+	if cfg.SiteName != "hf-main" {
+		t.Errorf("SiteName = %q, want hf-main", cfg.SiteName)
+	}
+}

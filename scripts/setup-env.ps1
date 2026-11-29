@@ -26,7 +26,10 @@ $values = [ordered]@{
   SEND_ENABLED  = $(if ($Send) { 'true' } else { 'false' })
 }
 
-$lines = Get-Content -Path $envPath
+# Read and write UTF-8 *without* a BOM: PowerShell 5.1's -Encoding UTF8 adds one,
+# and its default read mangles non-ASCII characters in the comments.
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$lines = [IO.File]::ReadAllLines($envPath, $utf8)
 foreach ($k in $values.Keys) {
   $found = $false
   $lines = $lines | ForEach-Object {
@@ -34,7 +37,7 @@ foreach ($k in $values.Keys) {
   }
   if (-not $found) { $lines += "$k=$($values[$k])" }
 }
-Set-Content -Path $envPath -Value $lines -Encoding UTF8
+[IO.File]::WriteAllLines($envPath, [string[]]$lines, $utf8)
 Write-Host "Updated $envPath (SEND_ENABLED=$($values.SEND_ENABLED))"
 
 if ($CertPath) {
