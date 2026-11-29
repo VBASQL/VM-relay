@@ -236,7 +236,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 | `check`: certificate is valid for a name, not the IP | The certificate names the server by hostname | Set `IMAP_SERVER_NAME` to that name |
 | `check`: login failed | Wrong code, UMS not enabled, or (for a hunt group) wrong login name or no license | Check the mailbox's UMS setting and voicemail code; try the group name as `IMAP_USER` |
 | Messages listed but nothing sent | Dry run is on | Set `SEND_ENABLED=true` and restart |
-| Messages `failed` with HTTP 401 | Token wrong or revoked | Update `API_TOKEN` and restart; re-send from the UI |
+| Messages `failed` with HTTP 401 | Token wrong or revoked | Update `API_TOKEN`, restart, then press Resume: messages that failed on 401/403 are re-sent automatically |
 | Messages `retrying` | API or network unreachable | Retries continue automatically; check the error chain in the message details |
 | Banner: mailbox changed (UIDVALIDITY) | Mailbox rebuilt, restored or the server upgraded | Check for real new messages in the UI, then acknowledge the banner to re-baseline |
 | Banner: no success in 15 minutes | PC network, Avaya or API down | Run `vm-relay check` to see which part fails |

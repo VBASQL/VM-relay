@@ -29,13 +29,22 @@ func (r *Relay) Pause(ctx context.Context, sourceIP string) error {
 	return nil
 }
 
-// Resume clears a manual or auth pause and the auth alert.
+// Resume clears a manual or auth pause and the auth alert, and puts messages
+// that failed on 401/403 back in the queue.
+//
+// Why requeue them: a 401/403 says the token was wrong, not the message. Resume
+// is the operator saying the token is fixed, so those messages should go out
+// without a Resend each. Other failures (bad data, give-up) stay failed.
 func (r *Relay) Resume(ctx context.Context, sourceIP string) error {
 	if err := r.box.DeleteMeta(ctx, metaSendPaused); err != nil {
 		return apperr.Wrap("app.Resume", err)
 	}
 	r.alerts.Clear(AlertKeyAuth)
-	r.log.Info("sending resumed", "action", "resume", "source_ip", sourceIP)
+	n, err := r.box.RequeueAuthFailed(ctx)
+	if err != nil {
+		return apperr.Wrap("app.Resume: requeue auth failures", err)
+	}
+	r.log.Info("sending resumed", "action", "resume", "source_ip", sourceIP, "requeued_auth_failed", n)
 	return nil
 }
 

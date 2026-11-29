@@ -152,6 +152,43 @@ func TestCycleAuthPausesSending(t *testing.T) {
 	}
 }
 
+// After the token is fixed, Resume alone must deliver the messages that failed
+// on 401, with no Resend, and must leave other failures alone.
+func TestResumeRequeuesAuthFailures(t *testing.T) {
+	h := newHarness(t, baseCfg())
+	h.src.snap.UIDValidity = 100
+	h.addMessage(5, h.clock.Now()) // will get 422: bad data, stays failed
+	h.addMessage(6, h.clock.Now()) // will get 401: token, requeued on Resume
+	badToken := true
+	h.up.script = func(v Voicemail, _ int) (Result, error) {
+		if v.UID == 5 {
+			return Result{HTTPStatus: 422}, apperr.New(apperr.Permanent, "up", context.Canceled)
+		}
+		if badToken {
+			return Result{HTTPStatus: 401}, apperr.New(apperr.Auth, "up", context.Canceled)
+		}
+		return Result{HTTPStatus: 201}, nil
+	}
+	_ = h.relay.RunCycle(context.Background(), 1)
+	id5, id6 := ExternalID("hf", "202", 100, 5), ExternalID("hf", "202", 100, 6)
+	if vm, _, _ := h.box.Get(context.Background(), id6); vm.State != StateFailed {
+		t.Fatalf("uid 6 state = %s, want failed after 401", vm.State)
+	}
+
+	badToken = false
+	if err := h.relay.Resume(context.Background(), "127.0.0.1"); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	_ = h.relay.RunCycle(context.Background(), 2)
+
+	if vm, _, _ := h.box.Get(context.Background(), id6); vm.State != StateDelivered {
+		t.Errorf("uid 6 state = %s, want delivered after Resume with no Resend", vm.State)
+	}
+	if vm, _, _ := h.box.Get(context.Background(), id5); vm.State != StateFailed {
+		t.Errorf("uid 5 state = %s, want still failed (422 is not a token problem)", vm.State)
+	}
+}
+
 func TestCyclePermanentFails(t *testing.T) {
 	h := newHarness(t, baseCfg())
 	h.src.snap.UIDValidity = 100

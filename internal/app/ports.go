@@ -56,6 +56,9 @@ type Outbox interface {
 	// Requeue moves a row back to new and clears its retry time, so it sends on
 	// the next cycle. Used by the UI Resend action; works from any state.
 	Requeue(ctx context.Context, id string) error
+	// RequeueAuthFailed moves failed rows whose last attempt was HTTP 401/403
+	// back to new, keeping their history, and returns how many. Used by Resume.
+	RequeueAuthFailed(ctx context.Context) (int, error)
 	// MarkSkipped sets a row to skipped. Used by the UI Mark skipped action.
 	MarkSkipped(ctx context.Context, id string) error
 }

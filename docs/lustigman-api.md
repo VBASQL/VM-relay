@@ -40,7 +40,7 @@ fields are omitted.
 | --- | --- | --- |
 | 2xx | Saved (a 2xx means durable acceptance) | `delivered` |
 | 409 | Already exists (idempotent repeat) | `delivered` |
-| 401 / 403 | Token wrong or revoked | `failed` + auth alert, sending pauses |
+| 401 / 403 | Token wrong or revoked | `failed` + auth alert, sending pauses; Resume re-queues these messages |
 | 429 | Rate limited | `retrying`; waits at least `Retry-After` (capped at 1 h) and is not brought forward by catch-up |
 | 5xx | Server error | `retrying` |
 | 400 / 422 | Bad request/data | `failed` |

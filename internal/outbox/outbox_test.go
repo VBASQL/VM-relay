@@ -248,3 +248,43 @@ func TestResumeRetryingSkipsRateLimited(t *testing.T) {
 		t.Errorf("due now = %v, want [a]", ids)
 	}
 }
+
+func TestRequeueAuthFailedOnlyTouchesTokenFailures(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for i, id := range []string{"tok401", "tok403", "bad422", "ok"} {
+		if err := s.Add(ctx, sampleVM(id, uint32(i+1), now)); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+	}
+	rec := func(id string, status int, st app.State) {
+		t.Helper()
+		if err := s.RecordAttempt(ctx, id, app.Attempt{At: now, HTTPStatus: status, NewState: st, Err: "x"}); err != nil {
+			t.Fatalf("RecordAttempt %s: %v", id, err)
+		}
+	}
+	rec("tok401", 401, app.StateFailed)
+	rec("tok403", 403, app.StateFailed)
+	rec("bad422", 422, app.StateFailed)
+	rec("ok", 201, app.StateDelivered)
+
+	n, err := s.RequeueAuthFailed(ctx)
+	if err != nil {
+		t.Fatalf("RequeueAuthFailed: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("requeued %d, want 2", n)
+	}
+	want := map[string]app.State{"tok401": app.StateNew, "tok403": app.StateNew,
+		"bad422": app.StateFailed, "ok": app.StateDelivered}
+	for id, st := range want {
+		v, ok, err := s.Get(ctx, id)
+		if err != nil || !ok {
+			t.Fatalf("Get %s: ok=%v err=%v", id, ok, err)
+		}
+		if v.State != st {
+			t.Errorf("%s state = %s, want %s", id, v.State, st)
+		}
+	}
+}

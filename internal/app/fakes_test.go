@@ -313,6 +313,25 @@ func (o *fakeOutbox) Requeue(_ context.Context, id string) error {
 	return nil
 }
 
+func (o *fakeOutbox) RequeueAuthFailed(context.Context) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for id, v := range o.msgs {
+		at := o.attempts[id]
+		if v.State != StateFailed || len(at) == 0 {
+			continue
+		}
+		if s := at[len(at)-1].HTTPStatus; s == 401 || s == 403 {
+			v.State = StateNew
+			v.NextRetryAt = time.Time{}
+			v.LastError = ""
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (o *fakeOutbox) MarkSkipped(_ context.Context, id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()

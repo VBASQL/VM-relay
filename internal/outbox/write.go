@@ -90,6 +90,27 @@ func (s *Store) ResumeRetrying(ctx context.Context, now time.Time) (int, error) 
 	return int(n), nil
 }
 
+// RequeueAuthFailed moves failed rows whose latest attempt got 401/403 back to
+// new, like Requeue does for one row. Their attempt history is kept.
+func (s *Store) RequeueAuthFailed(ctx context.Context) (int, error) {
+	const op = "outbox.RequeueAuthFailed"
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE messages SET state=?, updated_at=?, next_retry_at='', last_error=''
+		  WHERE state=?
+		    AND COALESCE((SELECT a.http_status FROM attempts a
+		                   WHERE a.external_id = messages.external_id
+		                   ORDER BY a.id DESC LIMIT 1), 0) IN (401, 403)`,
+		string(app.StateNew), fmtTime(time.Now()), string(app.StateFailed))
+	if err != nil {
+		return 0, apperr.New(apperr.Integrity, op, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("rows affected: %w", err))
+	}
+	return int(n), nil
+}
+
 // Requeue moves a row back to new and clears its retry time so it sends next
 // cycle. Used by the UI Resend action; it keeps the attempt history.
 func (s *Store) Requeue(ctx context.Context, id string) error {
