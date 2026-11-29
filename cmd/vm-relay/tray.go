@@ -33,6 +33,10 @@ func cmdTray(args []string) error {
 		uiURL:   uiURL(cfg.UI.Listen),
 		pollInt: 15 * time.Second,
 	}
+	// Config errors above still reach the console; from here on the tray needs
+	// none, and keeping it would let a closed console window kill the tray.
+	detachConsole()
+
 	// systray.Run blocks until Quit; onReady wires the menu.
 	systray.Run(t.onReady, func() {})
 	return nil
