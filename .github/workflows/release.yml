@@ -39,6 +39,13 @@ jobs:
           cp install.ps1 dist/ && cp .env.example dist/env.example
           cd dist && sha256sum * > checksums.txt
 
+      - name: Verify release contents
+        # The installer needs every one of these; refuse to publish without them.
+        run: |
+          for f in vm-relay.exe checksums.txt install.ps1 env.example; do
+            test -s "dist/$f" || { echo "dist/$f is missing"; exit 1; }
+          done
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

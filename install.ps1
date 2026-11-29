@@ -75,6 +75,11 @@ try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   Get-Asset 'vm-relay.exe'  $exeTmp
   Get-Asset 'checksums.txt' $sumTmp
+  # Required: a missing env.example means a broken release. Fail now, before the
+  # service is touched, rather than creating an empty .env that can never start.
+  $exampleTmp = Join-Path $tmp 'env.example'
+  try { Get-Asset 'env.example' $exampleTmp }
+  catch { throw "Release is missing env.example (required to create .env): $_" }
 
   $want = (Select-String -Path $sumTmp -Pattern 'vm-relay\.exe' | Select-Object -First 1).Line
   if (-not $want) { throw 'checksums.txt has no entry for vm-relay.exe' }
@@ -103,13 +108,7 @@ try {
   # 3. First install: data dir, locked .env, free-space note.
   if ($firstInstall) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-    $exampleTmp = Join-Path $tmp '.env.example'
-    try { Get-Asset 'env.example' $exampleTmp } catch { $exampleTmp = $null }
-    if ($exampleTmp -and (Test-Path $exampleTmp)) {
-      Copy-Item -Path $exampleTmp -Destination $EnvPath -Force
-    } else {
-      New-Item -ItemType File -Force -Path $EnvPath | Out-Null
-    }
+    Copy-Item -Path $exampleTmp -Destination $EnvPath -Force
     # Lock .env to Administrators + SYSTEM only (it will hold secrets).
     icacls $EnvPath /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' | Out-Null
     Log "Created $EnvPath (locked to Administrators and SYSTEM)"
