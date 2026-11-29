@@ -146,3 +146,33 @@ func TestLoadAcceptsUTF8BOM(t *testing.T) {
 		t.Errorf("SiteName = %q, want hf-main", cfg.SiteName)
 	}
 }
+
+func TestTokenWithControlCharacterIsRejected(t *testing.T) {
+	// \x16 is what Ctrl+V types into a hidden PowerShell prompt.
+	p := writeEnv(t, "API_TOKEN=\x16\n")
+	_, err := Load(p)
+	if err == nil || !strings.Contains(err.Error(), "API_TOKEN has an invalid character at position 1") {
+		t.Fatalf("want an API_TOKEN position error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "\x16") {
+		t.Error("the error must not echo the token")
+	}
+}
+
+func TestInvalidTokenChar(t *testing.T) {
+	cases := []struct {
+		tok  string
+		want int
+	}{
+		{"", 0},
+		{"abc.DEF-123_~+/=", 0},
+		{"ab c", 3},
+		{"tok\x16", 4},
+		{"t\u00e9st", 2},
+	}
+	for _, c := range cases {
+		if got := invalidTokenChar(c.tok); got != c.want {
+			t.Errorf("invalidTokenChar(%q) = %d, want %d", c.tok, got, c.want)
+		}
+	}
+}

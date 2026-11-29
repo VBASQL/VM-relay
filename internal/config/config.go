@@ -166,6 +166,14 @@ func Load(path string) (*Config, error) {
 		MailboxLabel:   cfg.MailboxLabel,
 		SiteName:       cfg.SiteName,
 	}
+	// Why check the characters: Ctrl+V into a hidden PowerShell prompt stores a
+	// control character instead of the token, and Go then refuses the
+	// Authorization header on every request with a cryptic error. Name the key
+	// and position only; never echo the token.
+	if pos := invalidTokenChar(cfg.API.Token); pos > 0 {
+		v.errf("API_TOKEN has an invalid character at position %d (a control character, space or non-ASCII; "+
+			"often from pasting with Ctrl+V into a hidden prompt). Enter it again", pos)
+	}
 
 	cfg.Cutover = v.cutover("CUTOVER")
 	cfg.RetryGiveUp = time.Duration(v.intRange("RETRY_GIVE_UP_HOURS", 24, 1, 24*30)) * time.Hour
@@ -199,6 +207,18 @@ func Load(path string) (*Config, error) {
 			len(v.errs), path, strings.Join(v.errs, "\n  - ")))
 	}
 	return cfg, nil
+}
+
+// invalidTokenChar returns the 1-based position of the first character that
+// cannot appear in a bearer token, or 0 when the token is fine (or empty).
+// Allowed: printable ASCII without spaces, a superset of RFC 6750's b64token.
+func invalidTokenChar(tok string) int {
+	for i, r := range []rune(tok) {
+		if r < 0x21 || r > 0x7e {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // caFile maps IMAP_CA_FILE to the path buildTLS loads. The value "system" means
