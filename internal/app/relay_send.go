@@ -42,6 +42,29 @@ func (r *Relay) sendDue(ctx context.Context, log *slog.Logger, res *cycleResult)
 			return
 		}
 	}
+	if res.sent > 0 {
+		r.catchUp(ctx, log)
+	}
+}
+
+// catchUp makes every message waiting on a retry due now, after an upload in
+// this cycle succeeded.
+//
+// Why: a success means the API is reachable again, so the messages still
+// sitting out their backoff would only wait for nothing. They go out next cycle,
+// still one at a time under MAX_SENDS_PER_MINUTE. If the API is still unhealthy
+// they simply fail again and get a fresh backoff. Messages last answered with
+// 429 keep their wait: the server asked for it, and one success elsewhere does
+// not cancel that (outbox.ResumeRetrying skips them).
+func (r *Relay) catchUp(ctx context.Context, log *slog.Logger) {
+	n, err := r.box.ResumeRetrying(ctx, r.clock.Now())
+	if err != nil {
+		log.Error("catch-up failed", "err", apperr.Wrap("ResumeRetrying", err).Error())
+		return
+	}
+	if n > 0 {
+		log.Info("API reachable again: waiting retries brought forward", "count", n)
+	}
 }
 
 type sendOutcome int
@@ -101,7 +124,7 @@ func (r *Relay) sendOne(ctx context.Context, log *slog.Logger, v Voicemail, res 
 		return keepSending
 	default:
 		// Retryable, Internal or Unknown: back off, or give up after the deadline.
-		state, next := retryDecision(now, v.FirstSeenAt, v.Attempts+1, r.cfg.RetryGiveUp)
+		state, next := retryDecision(now, v.FirstSeenAt, v.Attempts+1, r.cfg.RetryGiveUp, result.RetryAfter)
 		a := Attempt{At: now, HTTPStatus: result.HTTPStatus, DurationMS: result.DurationMS,
 			Err: uerr.Error(), NewState: state, NextRetry: next}
 		if err := r.box.RecordAttempt(ctx, v.ExternalID, a); err != nil {

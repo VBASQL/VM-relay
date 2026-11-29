@@ -89,6 +89,9 @@ type Result struct {
 	HTTPStatus int
 	DurationMS int64
 	Body       string // first 500 chars of the response, for diagnostics
+	// RetryAfter is the server's Retry-After on a 429/503 (0 when absent). The
+	// relay waits at least this long before the next attempt.
+	RetryAfter time.Duration
 }
 
 // CleanupReport summarises one storage cleanup pass for logging.

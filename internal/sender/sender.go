@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vbasql/vm-relay/internal/app"
@@ -86,7 +87,32 @@ func (s *Sender) Upload(ctx context.Context, v app.Voicemail, wav []byte) (app.R
 
 	snippet := readSnippet(resp.Body)
 	result := app.Result{HTTPStatus: resp.StatusCode, DurationMS: elapsed, Body: snippet}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		result.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
 	return result, classify(op, resp.StatusCode, snippet)
+}
+
+// parseRetryAfter reads a Retry-After header: delay-seconds or an HTTP-date.
+// It returns 0 when the header is absent, malformed or in the past; the caller
+// then falls back to its own backoff. Ref: RFC 9110 §10.2.3.
+func parseRetryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(h); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // prepareAudio converts to 16-bit PCM when configured, and returns the bytes and

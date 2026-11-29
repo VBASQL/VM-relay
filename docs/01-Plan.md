@@ -58,7 +58,7 @@ Every 60 seconds vm-relay checks the mailbox, saves anything new to a local outb
 | --- | --- | --- |
 | `new` | Found, not yet sent | Sent this cycle |
 | `delivered` | API returned 2xx, or 409 (already exists) | Done |
-| `retrying` | Timeout, network error or 5xx | Retried after 1, 2, 5, 15, 30, then every 60 min, for up to 24 h |
+| `retrying` | Timeout, network error, 429 or 5xx | Retried after 1, 2, 5, 10, then every 15 min, for up to 24 h. Any successful upload brings all waiting retries forward to the next cycle (except ones last answered 429). A longer `Retry-After` is honoured, capped at 1 h |
 | `failed` | Other 4xx (bad token, bad data), or 24 h of retries | Alert; a Resend button in the UI |
 | `skipped` | Was already in the mailbox at go-live | Can be sent manually from the UI |
 

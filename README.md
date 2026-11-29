@@ -41,7 +41,7 @@ Only connections from the PC outward are used: PC → Avaya and PC → API. Noth
 | --- | --- | --- |
 | `new` | Found, not yet sent | Sent this cycle |
 | `delivered` | API returned 2xx (or 409) | Done |
-| `retrying` | Timeout, network error, 429 or 5xx | Retried after 1, 2, 5, 15, 30 min, then hourly, for up to 24 h |
+| `retrying` | Timeout, network error, 429 or 5xx | Retried after 1, 2, 5, 10 min, then every 15 min, for up to 24 h. As soon as any upload succeeds, all waiting retries are sent on the next cycle (except ones last answered 429). A server `Retry-After` longer than the backoff is honoured, up to 1 h |
 | `failed` | Other 4xx, or 24 h of retries | Alert; can be re-sent from the UI |
 | `skipped` | Already in the mailbox when vm-relay first went live | Can be sent manually from the UI |
 

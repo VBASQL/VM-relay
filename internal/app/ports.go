@@ -31,6 +31,10 @@ type Outbox interface {
 	// RecordAttempt appends an attempt and updates the row's state, counter,
 	// next-retry time, last error and delivered time atomically.
 	RecordAttempt(ctx context.Context, id string, a Attempt) error
+	// ResumeRetrying makes retrying rows due at now (their next retry was later),
+	// except rows whose last attempt was rate-limited (HTTP 429), and returns how
+	// many it moved. Used to catch up once the API is reachable again.
+	ResumeRetrying(ctx context.Context, now time.Time) (int, error)
 	// Get returns one row by ExternalID.
 	Get(ctx context.Context, id string) (Voicemail, bool, error)
 	// LastSuccess returns the time of the most recent delivery, for the no-success

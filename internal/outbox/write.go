@@ -68,6 +68,28 @@ func (s *Store) RecordAttempt(ctx context.Context, id string, a app.Attempt) err
 	return nil
 }
 
+// ResumeRetrying sets next_retry_at to now for retrying rows still waiting,
+// skipping rows whose latest attempt was a 429: the server asked those to slow
+// down, and another message succeeding does not cancel that.
+func (s *Store) ResumeRetrying(ctx context.Context, now time.Time) (int, error) {
+	ts := fmtTime(now)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE messages SET next_retry_at=?
+		  WHERE state=? AND next_retry_at>?
+		    AND COALESCE((SELECT a.http_status FROM attempts a
+		                   WHERE a.external_id = messages.external_id
+		                   ORDER BY a.id DESC LIMIT 1), 0) <> 429`,
+		ts, string(app.StateRetrying), ts)
+	if err != nil {
+		return 0, apperr.New(apperr.Integrity, "outbox.ResumeRetrying", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, apperr.New(apperr.Integrity, "outbox.ResumeRetrying", fmt.Errorf("rows affected: %w", err))
+	}
+	return int(n), nil
+}
+
 // Requeue moves a row back to new and clears its retry time so it sends next
 // cycle. Used by the UI Resend action; it keeps the attempt history.
 func (s *Store) Requeue(ctx context.Context, id string) error {

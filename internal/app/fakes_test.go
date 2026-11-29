@@ -215,6 +215,23 @@ func (o *fakeOutbox) RecordAttempt(_ context.Context, id string, a Attempt) erro
 	return nil
 }
 
+func (o *fakeOutbox) ResumeRetrying(_ context.Context, now time.Time) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for id, v := range o.msgs {
+		if v.State != StateRetrying || !v.NextRetryAt.After(now) {
+			continue
+		}
+		if at := o.attempts[id]; len(at) > 0 && at[len(at)-1].HTTPStatus == 429 {
+			continue
+		}
+		v.NextRetryAt = now
+		n++
+	}
+	return n, nil
+}
+
 func (o *fakeOutbox) Get(_ context.Context, id string) (Voicemail, bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

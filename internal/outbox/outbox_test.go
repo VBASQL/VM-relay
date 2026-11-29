@@ -204,3 +204,47 @@ func TestAttemptsHistory(t *testing.T) {
 		t.Fatalf("attempts = %d, want 2", len(attempts))
 	}
 }
+
+func TestResumeRetryingSkipsRateLimited(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	later := now.Add(10 * time.Minute)
+
+	// a: waiting after a 500 → brought forward.
+	// b: waiting after a 429 → keeps its wait.
+	// c: delivered → untouched.
+	for i, id := range []string{"a", "b", "c"} {
+		if err := s.Add(ctx, sampleVM(id, uint32(i+1), now)); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+	}
+	mustRecord := func(id string, a app.Attempt) {
+		t.Helper()
+		if err := s.RecordAttempt(ctx, id, a); err != nil {
+			t.Fatalf("RecordAttempt %s: %v", id, err)
+		}
+	}
+	mustRecord("a", app.Attempt{At: now, HTTPStatus: 500, NewState: app.StateRetrying, NextRetry: later})
+	mustRecord("b", app.Attempt{At: now, HTTPStatus: 429, NewState: app.StateRetrying, NextRetry: later})
+	mustRecord("c", app.Attempt{At: now, HTTPStatus: 201, NewState: app.StateDelivered})
+
+	n, err := s.ResumeRetrying(ctx, now)
+	if err != nil {
+		t.Fatalf("ResumeRetrying: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("moved %d rows, want 1", n)
+	}
+	due, err := s.Due(ctx, now, 10)
+	if err != nil {
+		t.Fatalf("Due: %v", err)
+	}
+	if len(due) != 1 || due[0].ExternalID != "a" {
+		ids := []string{}
+		for _, v := range due {
+			ids = append(ids, v.ExternalID)
+		}
+		t.Errorf("due now = %v, want [a]", ids)
+	}
+}

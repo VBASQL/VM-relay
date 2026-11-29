@@ -184,3 +184,26 @@ func TestUploadRejectsOversizeAudio(t *testing.T) {
 		t.Errorf("oversize kind = %s, want Permanent", apperr.KindOf(err))
 	}
 }
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name, header string
+		want         time.Duration
+	}{
+		{"absent", "", 0},
+		{"seconds", "120", 2 * time.Minute},
+		{"zero", "0", 0},
+		{"negative", "-5", 0},
+		{"http date", now.Add(90 * time.Second).Format(http.TimeFormat), 90 * time.Second},
+		{"date in the past", now.Add(-time.Minute).Format(http.TimeFormat), 0},
+		{"garbage", "soon", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := parseRetryAfter(c.header, now); got != c.want {
+				t.Errorf("parseRetryAfter(%q) = %s, want %s", c.header, got, c.want)
+			}
+		})
+	}
+}
