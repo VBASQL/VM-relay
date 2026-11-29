@@ -34,6 +34,16 @@ function Log($msg) {
   try { Add-Content -Path $LogPath -Value $line -ErrorAction SilentlyContinue } catch {}
 }
 
+# Fetch one release file. With VMR_LOCAL_DIR set (private repo / offline PC) the
+# files are copied from that folder instead of downloaded.
+function Get-Asset($name, $out) {
+  if ($env:VMR_LOCAL_DIR) {
+    Copy-Item -Path (Join-Path $env:VMR_LOCAL_DIR $name) -Destination $out -Force
+  } else {
+    Invoke-WebRequest -Uri "$base/$name" -OutFile $out -UseBasicParsing
+  }
+}
+
 function Require-Admin {
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
   $p  = New-Object Security.Principal.WindowsPrincipal($id)
@@ -63,8 +73,8 @@ try {
   $sumTmp = Join-Path $tmp 'checksums.txt'
   Log "Downloading from $base"
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  Invoke-WebRequest -Uri "$base/vm-relay.exe"   -OutFile $exeTmp -UseBasicParsing
-  Invoke-WebRequest -Uri "$base/checksums.txt"  -OutFile $sumTmp -UseBasicParsing
+  Get-Asset 'vm-relay.exe'  $exeTmp
+  Get-Asset 'checksums.txt' $sumTmp
 
   $want = (Select-String -Path $sumTmp -Pattern 'vm-relay\.exe' | Select-Object -First 1).Line
   if (-not $want) { throw 'checksums.txt has no entry for vm-relay.exe' }
@@ -94,7 +104,7 @@ try {
   if ($firstInstall) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
     $exampleTmp = Join-Path $tmp '.env.example'
-    try { Invoke-WebRequest -Uri "$base/.env.example" -OutFile $exampleTmp -UseBasicParsing } catch { $exampleTmp = $null }
+    try { Get-Asset 'env.example' $exampleTmp } catch { $exampleTmp = $null }
     if ($exampleTmp -and (Test-Path $exampleTmp)) {
       Copy-Item -Path $exampleTmp -Destination $EnvPath -Force
     } else {

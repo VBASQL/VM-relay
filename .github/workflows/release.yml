@@ -36,7 +36,7 @@ jobs:
           go build -trimpath \
             -ldflags "-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA} -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o dist/vm-relay.exe ./cmd/vm-relay
-          cp install.ps1 .env.example dist/
+          cp install.ps1 dist/ && cp .env.example dist/env.example
           cd dist && sha256sum * > checksums.txt
 
       - name: Publish release
