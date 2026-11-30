@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -118,4 +119,40 @@ func (v *validator) cutover(key string) Cutover {
 		v.errf("%s must be new-only, all or since:YYYY-MM-DD (got %q)", key, s)
 		return Cutover{Mode: CutoverNewOnly}
 	}
+}
+
+// porta reads the optional PORTA_* block. With PORTA_URL empty the source is
+// off and the other PORTA_* keys are ignored.
+func (v *validator) porta() Porta {
+	raw := v.str("PORTA_URL", "")
+	if raw == "" {
+		return Porta{}
+	}
+	p := Porta{
+		URL:      normalizePortaURL(raw),
+		Login:    v.str("PORTA_LOGIN", ""),
+		Password: v.secret("PORTA_PASSWORD"),
+		Token:    v.secret("PORTA_API_TOKEN"),
+	}
+	p.Label = v.str("PORTA_MAILBOX_LABEL", p.Login)
+	// Why enforce https: the account password or token must never leave over
+	// plain HTTP.
+	if u, err := url.Parse(p.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+		v.errf("PORTA_URL must be an absolute https URL such as https://mybilling.telinta.com:8445 (got %q)", raw)
+	}
+	if p.Login == "" {
+		v.errf("PORTA_LOGIN must be set when PORTA_URL is set (the account login of the voicemail box)")
+	}
+	if pos := invalidTokenChar(p.Token); pos > 0 {
+		v.errf("PORTA_API_TOKEN has an invalid character at position %d (a control character, space or non-ASCII). Enter it again", pos)
+	}
+	return p
+}
+
+// normalizePortaURL accepts the base with or without a trailing "/" or "/rest",
+// since operators copy it from different places, and returns the bare base.
+func normalizePortaURL(s string) string {
+	s = strings.TrimRight(s, "/")
+	s = strings.TrimSuffix(s, "/rest")
+	return strings.TrimRight(s, "/")
 }

@@ -27,9 +27,43 @@ func (s State) Valid() bool {
 	}
 }
 
+// SourceKind names where a voicemail came from. It is the first part of the
+// external_id and the "source" field on every log line about a mailbox.
+type SourceKind string
+
+// Source kinds. The set is closed.
+const (
+	SourceAvaya SourceKind = "avaya" // Avaya IP Office Voicemail Pro over IMAP
+	SourcePorta SourceKind = "porta" // PortaSwitch (e.g. Telinta) over the PortaBilling API
+)
+
+// Display is the name shown in alerts.
+func (k SourceKind) Display() string {
+	switch k {
+	case SourceAvaya:
+		return "Avaya"
+	case SourcePorta:
+		return "PortaSwitch"
+	default:
+		return string(k)
+	}
+}
+
+// Source is one mailbox the relay harvests: where it lives and the label its
+// voicemails carry (stored on each row and sent to the API as "mailbox").
+type Source struct {
+	Kind  SourceKind
+	Label string
+	Mail  MailSource
+}
+
 // Snapshot is a read-only view of the mailbox at one moment.
 type Snapshot struct {
-	UIDValidity uint32   // changes only when the mailbox is rebuilt (RFC 3501 §2.3.1.1)
+	// UIDValidity changes only when the mailbox is rebuilt (RFC 3501 §2.3.1.1).
+	// A source with no such value (PortaSwitch) reports 0, which never changes.
+	// IMAP requires a nonzero UIDVALIDITY, so a 0 row can never collide with an
+	// Avaya row in the outbox even when both sources share a label.
+	UIDValidity uint32
 	UIDs        []uint32 // every message UID currently present, ascending
 }
 
@@ -108,7 +142,6 @@ type CleanupReport struct {
 // Config so app has no config dependency.
 type Settings struct {
 	SiteName         string
-	Mailbox          string
 	MaxSendsPerMin   int
 	SendEnabled      bool
 	Cutover          CutoverPolicy
@@ -140,12 +173,14 @@ const (
 // Meta keys for dashboard heartbeats, stored as Unix milliseconds.
 const (
 	MetaLastAvayaLogin = "last_avaya_login"
+	MetaLastPortaLogin = "last_porta_login"
 	MetaLastCycleOK    = "last_cycle_ok"
 )
 
 // ExternalID builds the stable idempotency key. Retries always reuse it, so
 // Lustigman can ignore repeats (03-Lustigman-Answers.md).
-// Format: avaya:<site>:<mailbox>:<uidvalidity>:<uid>.
-func ExternalID(site, mailbox string, validity, uid uint32) string {
-	return fmt.Sprintf("avaya:%s:%s:%d:%d", site, mailbox, validity, uid)
+// Format: <source>:<site>:<mailbox>:<uidvalidity>:<uid>, e.g.
+// avaya:hf-main:200:1700000000:42 or porta:hf-main:200:0:42.
+func ExternalID(kind SourceKind, site, mailbox string, validity, uid uint32) string {
+	return fmt.Sprintf("%s:%s:%s:%d:%d", kind, site, mailbox, validity, uid)
 }

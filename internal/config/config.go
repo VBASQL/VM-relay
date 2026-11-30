@@ -20,10 +20,11 @@ import (
 type Config struct {
 	SiteName string
 
-	IMAP IMAP
-	API  API
-	UI   UI
-	Log  Log
+	IMAP  IMAP
+	Porta Porta
+	API   API
+	UI    UI
+	Log   Log
 
 	MailboxLabel string
 	PollInterval time.Duration
@@ -55,6 +56,21 @@ type IMAP struct {
 
 // Addr is host:port for dialling.
 func (i IMAP) Addr() string { return net.JoinHostPort(i.Host, strconv.Itoa(i.Port)) }
+
+// Porta holds the optional PortaSwitch (e.g. Telinta) voicemail source. It is
+// off unless PORTA_URL is set. It signs in to the PortaBilling API as the
+// account that owns the voicemail box (the account's self-care login).
+type Porta struct {
+	URL      string // PortaBilling API base, e.g. https://mybilling.telinta.com:8445 (account port, no /rest)
+	Login    string // account login (usually the phone number / account ID)
+	Password string // account self-care password, or
+	Token    string // an API token for that login, used instead of the password
+	Label    string // sent to the API as "mailbox" and shown in logs
+	Timeout  time.Duration
+}
+
+// Enabled reports whether the PortaSwitch source is configured.
+func (p Porta) Enabled() bool { return p.URL != "" }
 
 // API holds everything the sender needs.
 type API struct {
@@ -149,6 +165,7 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg.MailboxLabel = v.str("MAILBOX_LABEL", cfg.IMAP.User)
+	cfg.Porta = v.porta()
 	cfg.PollInterval = time.Duration(v.intRange("POLL_SECONDS", 30, 5, 3600)) * time.Second
 
 	apiURL := v.str("API_URL", "https://voicemail-portal.mosaict.com/api/v1/voicemails")
@@ -174,6 +191,9 @@ func Load(path string) (*Config, error) {
 		v.errf("API_TOKEN has an invalid character at position %d (a control character, space or non-ASCII; "+
 			"often from pasting with Ctrl+V into a hidden prompt). Enter it again", pos)
 	}
+
+	// PortaSwitch calls share the API timeout.
+	cfg.Porta.Timeout = cfg.API.Timeout
 
 	cfg.Cutover = v.cutover("CUTOVER")
 	cfg.RetryGiveUp = time.Duration(v.intRange("RETRY_GIVE_UP_HOURS", 24, 1, 24*30)) * time.Hour
@@ -257,6 +277,9 @@ func (c *Config) RequireRuntime() error {
 		if _, err := os.Stat(c.IMAP.CAFile); err != nil {
 			problems = append(problems, fmt.Sprintf("IMAP_CA_FILE not readable: %v", err))
 		}
+	}
+	if c.Porta.Enabled() && c.Porta.Password == "" && c.Porta.Token == "" {
+		problems = append(problems, "PORTA_URL is set but PORTA_PASSWORD and PORTA_API_TOKEN are both empty")
 	}
 	if len(problems) > 0 {
 		return apperr.New(apperr.Config, op, fmt.Errorf("%d problem(s):\n  - %s",

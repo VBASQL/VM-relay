@@ -34,6 +34,13 @@ follows one of these carries a `Ref:` comment pointing here or to the source.
 | UMS and user voicemail settings | [Avaya: user voicemail settings](https://documentation.avaya.com/en-us/home/bundle/ip-office/IPOfficeManager_12_3/system-configurationsettings/User_Settings/Config_forms_voicemail3.html) |
 | Hunt group voicemail | [Avaya: configuring hunt group voicemail](https://documentation.avaya.com/en-us/home/bundle/ip-office/IPOfficeVMProAdmin_12_2/mailbox-access-andcontrol/Hunt_group_voicemail/Configuring_hunt_group_voicemail.html) |
 
+## PortaSwitch (PortaOne / Telinta)
+
+| Topic | Reference | Used in |
+| --- | --- | --- |
+| Account API: `Session/login`, `Account/get_mailbox_message_list`, `get_mailbox_message_details`, `get_mailbox_message_attachment`, `set_mailbox_messages_flag` | [PortaBilling Account Interface, MR127](https://docs.portaone.com/API/mr127/AccountInterface/) ([JSON spec](https://docs.portaone.com/API/mr127/AccountInterface.json)) | `internal/porta` |
+| Voicemail recording, formats, portal features | [PortaOne: Voicemail (MR127)](https://docs.portaone.com/docs/mr127-voicemail) | `internal/porta` |
+
 ## Receiving API
 
 The Lustigman API contract is versioned with the code in

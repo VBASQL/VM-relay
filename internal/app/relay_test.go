@@ -29,14 +29,14 @@ func newHarness(t *testing.T, cfg Settings) *harness {
 	src := &fakeSource{messages: map[uint32]RawMessage{}}
 	alerts := NewAlertSet(clock, nil)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r := NewRelay(src, box, up, audio, fakeDisk{free: 100 << 30}, clock, alerts, log, cfg, t.TempDir())
+	r := NewRelay([]Source{{Kind: SourceAvaya, Label: "202", Mail: src}}, box, up, audio, fakeDisk{free: 100 << 30}, clock, alerts, log, cfg, t.TempDir())
 	r.sleep = func(context.Context, time.Duration) error { return nil } // no real delays
 	return &harness{src: src, box: box, up: up, audio: audio, clock: clock, alerts: alerts, relay: r}
 }
 
 func baseCfg() Settings {
 	return Settings{
-		SiteName: "hf", Mailbox: "202", MaxSendsPerMin: 10, SendEnabled: true,
+		SiteName: "hf", MaxSendsPerMin: 10, SendEnabled: true,
 		Cutover: CutoverPolicy{Mode: CutoverAll}, RetryGiveUp: 24 * time.Hour,
 		AudioKeep: 7 * 24 * time.Hour, AudioMaxBytes: 1 << 30,
 		HistoryKeep: 90 * 24 * time.Hour, DiskMinFreeBytes: 5 << 30, AlertNoSuccess: 15 * time.Minute,
@@ -56,7 +56,7 @@ func TestCycleFindSendDeliver(t *testing.T) {
 	if err := h.relay.RunCycle(context.Background(), 1); err != nil {
 		t.Fatalf("RunCycle: %v", err)
 	}
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	vm, ok, _ := h.box.Get(context.Background(), id)
 	if !ok || vm.State != StateDelivered {
 		t.Fatalf("state = %s (ok=%v), want delivered", vm.State, ok)
@@ -80,7 +80,7 @@ func TestCycleRetryThenDeliverSameID(t *testing.T) {
 
 	// Cycle 1: upload fails → retrying.
 	_ = h.relay.RunCycle(context.Background(), 1)
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, _, _ := h.box.Get(context.Background(), id); vm.State != StateRetrying {
 		t.Fatalf("after fail, state = %s, want retrying", vm.State)
 	}
@@ -117,7 +117,7 @@ func TestCycleGivesUpAfterDeadline(t *testing.T) {
 	_ = h.relay.RunCycle(context.Background(), 1) // retrying
 	h.clock.advance(31 * time.Minute)
 	// Make it due again and run.
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, _, _ := h.box.Get(context.Background(), id); vm.State == StateRetrying {
 		// Force next_retry into the past so Due picks it up.
 		_ = h.box.RecordAttempt(context.Background(), id, Attempt{At: h.clock.Now(), NewState: StateRetrying, NextRetry: h.clock.Now().Add(-time.Minute)})
@@ -170,7 +170,7 @@ func TestResumeRequeuesAuthFailures(t *testing.T) {
 		return Result{HTTPStatus: 201}, nil
 	}
 	_ = h.relay.RunCycle(context.Background(), 1)
-	id5, id6 := ExternalID("hf", "202", 100, 5), ExternalID("hf", "202", 100, 6)
+	id5, id6 := ExternalID(SourceAvaya, "hf", "202", 100, 5), ExternalID(SourceAvaya, "hf", "202", 100, 6)
 	if vm, _, _ := h.box.Get(context.Background(), id6); vm.State != StateFailed {
 		t.Fatalf("uid 6 state = %s, want failed after 401", vm.State)
 	}
@@ -197,7 +197,7 @@ func TestCyclePermanentFails(t *testing.T) {
 		return Result{HTTPStatus: 422}, apperr.New(apperr.Permanent, "up", context.Canceled)
 	}
 	_ = h.relay.RunCycle(context.Background(), 1)
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, _, _ := h.box.Get(context.Background(), id); vm.State != StateFailed {
 		t.Errorf("state = %s, want failed for a permanent error", vm.State)
 	}
@@ -211,7 +211,7 @@ func TestCutoverNewOnlySkipsExisting(t *testing.T) {
 	h.addMessage(5, h.clock.Now())
 
 	_ = h.relay.RunCycle(context.Background(), 1)
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, _, _ := h.box.Get(context.Background(), id); vm.State != StateSkipped {
 		t.Errorf("state = %s, want skipped at cutover", vm.State)
 	}
@@ -251,7 +251,7 @@ func TestCrashMidCycleNoDuplicate(t *testing.T) {
 	h.addMessage(5, h.clock.Now())
 	_ = h.relay.RunCycle(context.Background(), 1)
 
-	id := ExternalID("hf", "202", 100, 5)
+	id := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, ok, _ := h.box.Get(context.Background(), id); !ok || vm.State != StateNew {
 		t.Fatalf("after dry run, state = %s ok=%v, want new", vm.State, ok)
 	}
@@ -259,7 +259,7 @@ func TestCrashMidCycleNoDuplicate(t *testing.T) {
 	// "Restart" with the same outbox and audio, now sending.
 	cfg.SendEnabled = true
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r2 := NewRelay(h.src, h.box, h.up, h.audio, fakeDisk{free: 100 << 30}, h.clock, h.alerts, log, cfg, t.TempDir())
+	r2 := NewRelay([]Source{{Kind: SourceAvaya, Label: "202", Mail: h.src}}, h.box, h.up, h.audio, fakeDisk{free: 100 << 30}, h.clock, h.alerts, log, cfg, t.TempDir())
 	r2.sleep = func(context.Context, time.Duration) error { return nil }
 	_ = r2.RunCycle(context.Background(), 2)
 

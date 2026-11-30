@@ -176,3 +176,71 @@ func TestInvalidTokenChar(t *testing.T) {
 		}
 	}
 }
+
+func TestPortaOffByDefault(t *testing.T) {
+	cfg, err := Load(writeEnv(t, "IMAP_PASSWORD=x\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Porta.Enabled() {
+		t.Error("Porta should be off when PORTA_URL is empty")
+	}
+}
+
+func TestPortaParsedAndNormalised(t *testing.T) {
+	cfg, err := Load(writeEnv(t, `
+PORTA_URL=https://mybilling.example.com:8445/rest/
+PORTA_LOGIN=12125550100
+PORTA_PASSWORD=pw
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	p := cfg.Porta
+	if !p.Enabled() || p.URL != "https://mybilling.example.com:8445" {
+		t.Errorf("URL = %q, want the bare base", p.URL)
+	}
+	if p.Label != "12125550100" {
+		t.Errorf("Label default = %q, want PORTA_LOGIN", p.Label)
+	}
+}
+
+func TestPortaRejectsHTTPAndMissingLogin(t *testing.T) {
+	_, err := Load(writeEnv(t, "PORTA_URL=http://mybilling.example.com\n"))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"PORTA_URL must be an absolute https URL", "PORTA_LOGIN must be set"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestPortaNeedsPasswordOrTokenAtRuntime(t *testing.T) {
+	cfg, err := Load(writeEnv(t, `
+IMAP_PASSWORD=x
+IMAP_CA_FILE=system
+UI_PASSWORD=pw
+PORTA_URL=https://mybilling.example.com
+PORTA_LOGIN=acc
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := cfg.RequireRuntime(); err == nil || !strings.Contains(err.Error(), "PORTA_PASSWORD") {
+		t.Errorf("RequireRuntime = %v, want a PORTA_PASSWORD problem", err)
+	}
+}
+
+func TestRedactedMasksPortaSecrets(t *testing.T) {
+	cfg, err := Load(writeEnv(t, "PORTA_URL=https://h\nPORTA_LOGIN=a\nPORTA_PASSWORD=hunter2\nPORTA_API_TOKEN=tok\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, s := range cfg.Redacted() {
+		if s.Value == "hunter2" || s.Value == "tok" {
+			t.Errorf("%s leaked its secret", s.Key)
+		}
+	}
+}

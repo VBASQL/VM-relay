@@ -29,7 +29,7 @@ func (c *Config) Redacted() []Setting {
 	case CutoverSince:
 		cutover = "since:" + c.Cutover.Since.Format("2006-01-02")
 	}
-	return []Setting{
+	out := []Setting{
 		{Key: "SITE_NAME", Value: c.SiteName},
 		{Key: "IMAP_HOST", Value: c.IMAP.Host},
 		{Key: "IMAP_PORT", Value: fmt.Sprint(c.IMAP.Port)},
@@ -57,6 +57,18 @@ func (c *Config) Redacted() []Setting {
 		{Key: "ALERT_NO_SUCCESS_MINUTES", Value: fmt.Sprint(int(c.AlertNoSuccess.Minutes()))},
 		{Key: "LOG_LEVEL", Value: c.Log.Level},
 	}
+	if c.Porta.Enabled() {
+		out = append(out,
+			Setting{Key: "PORTA_URL", Value: c.Porta.URL},
+			Setting{Key: "PORTA_LOGIN", Value: c.Porta.Login},
+			Setting{Key: "PORTA_PASSWORD", Value: mask(c.Porta.Password), Secret: true},
+			Setting{Key: "PORTA_API_TOKEN", Value: mask(c.Porta.Token), Secret: true},
+			Setting{Key: "PORTA_MAILBOX_LABEL", Value: c.Porta.Label},
+		)
+	} else {
+		out = append(out, Setting{Key: "PORTA_URL", Value: "(empty: PortaSwitch source off)"})
+	}
+	return out
 }
 
 func orEmpty(s string) string {

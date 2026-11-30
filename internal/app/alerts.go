@@ -95,10 +95,16 @@ func (s *AlertSet) Active() []Alert {
 	return out
 }
 
+// SourceAuthAlertKey is the alert raised while a source's login is refused. Each
+// source has its own key, separate from the API's, so one recovering never
+// clears another's banner.
+func SourceAuthAlertKey(kind SourceKind) string { return alertKeySourceAuth + string(kind) }
+
 // Alert keys. Stable strings so the same condition updates in place.
 const (
 	AlertKeyUIDValidity    = "uidvalidity"
-	AlertKeyAuth           = "auth"
+	AlertKeyAuth           = "auth"         // the receiving API refused the token
+	alertKeySourceAuth     = "source-auth:" // + SourceKind: a mailbox login was refused
 	AlertKeyNoSuccess      = "no-success"
 	AlertKeyLowDisk        = "low-disk"
 	AlertKeyUndeliveredCap = "undelivered-cap"

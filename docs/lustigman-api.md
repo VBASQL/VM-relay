@@ -26,9 +26,9 @@ fields are omitted.
 | Field | Part type | Required | Notes |
 | --- | --- | --- | --- |
 | `audio` | file | yes | 16-bit PCM WAV (µ-law/A-law converted first). ≤ 20 MB. |
-| `external_id` | text | yes | `avaya:<site>:<mailbox>:<uidvalidity>:<uid>`; stable across retries. |
+| `external_id` | text | yes | `<source>:<site>:<mailbox>:<uidvalidity>:<uid>`, source `avaya` or `porta` (PortaSwitch, uidvalidity always `0`); stable across retries. |
 | `received_at` | text | yes | RFC 3339, e.g. `2026-11-27T10:15:00-05:00`. |
-| `mailbox` | text | no | e.g. `200`. |
+| `mailbox` | text | no | e.g. `200`. `MAILBOX_LABEL` for Avaya, `PORTA_MAILBOX_LABEL` for PortaSwitch. |
 | `caller_number` | text | no | Digits (and leading `+`); omitted when withheld. |
 | `caller_name` | text | no | Display name when Avaya provides one. |
 | `duration_seconds` | text | no | Integer seconds. |
