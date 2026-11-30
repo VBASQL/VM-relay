@@ -7,8 +7,8 @@
 // package never issues STORE, COPY, MOVE or EXPUNGE.
 // Ref: RFC 3501 §6.3.2 (EXAMINE), §6.4.5 (FETCH BODY.PEEK), §2.3.1.1 (UIDVALIDITY).
 //
-// Caller-ID parsing is Avaya-specific and lives here, not in app: Voicemail Pro
-// writes the caller as "Name (8455350244)", where RFC 5322 treats the
-// parenthesised part as a comment, so a standard address parser drops the number.
-// Ref: RFC 5322 §3.2.2.
+// Caller-ID parsing lives in internal/callerid, shared with the PortaSwitch
+// source: Voicemail Pro writes the caller as "Name (8455350244)", where RFC 5322
+// treats the parenthesised part as a comment, so a standard address parser drops
+// the number. Ref: RFC 5322 §3.2.2.
 package avaya
