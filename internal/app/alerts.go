@@ -109,4 +109,5 @@ const (
 	AlertKeyLowDisk        = "low-disk"
 	AlertKeyUndeliveredCap = "undelivered-cap"
 	AlertKeyFailed         = "failed-messages"
+	AlertKeyUnreadable     = "unreadable-messages" // in a mailbox but could not be read
 )

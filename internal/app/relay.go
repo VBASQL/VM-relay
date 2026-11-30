@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/vbasql/vm-relay/internal/apperr"
@@ -26,6 +27,7 @@ type Relay struct {
 	dataDir string
 
 	throttle     *throttle
+	unreadable   *unreadable
 	sleep        func(ctx context.Context, d time.Duration) error
 	lastCleanup  time.Time
 	serviceStart time.Time
@@ -39,6 +41,7 @@ func NewRelay(sources []Source, box Outbox, up Uploader, audio AudioStore, disk 
 		sources: sources, box: box, up: up, audio: audio, disk: disk, clock: clock,
 		alerts: alerts, log: log, cfg: cfg, dataDir: dataDir,
 		throttle:     newThrottle(cfg.MaxSendsPerMin),
+		unreadable:   newUnreadable(),
 		sleep:        sleepCtx,
 		serviceStart: clock.Now(),
 	}
@@ -251,24 +254,57 @@ func (r *Relay) updateIntegrityAlert(ready []polled) {
 
 // harvest records every UID of one source not already in the outbox.
 func (r *Relay) harvest(ctx context.Context, p polled, res *cycleResult) {
+	now := r.clock.Now()
+	present := make(map[string]bool, len(p.snap.UIDs))
 	for _, uid := range p.snap.UIDs {
 		res.found++
+		id := ExternalID(p.src.Kind, r.cfg.SiteName, p.src.Label, p.snap.UIDValidity, uid)
+		present[id] = true
 		known, err := r.box.Known(ctx, p.src.Label, p.snap.UIDValidity, uid)
 		if err != nil {
 			// A read failure on one UID must not skip the rest silently.
 			p.log.Error("outbox lookup failed", "uid", uid, "err", apperr.Wrap("Known", err).Error())
 			continue
 		}
-		if known {
+		if known || r.unreadable.skip(id, now) {
 			continue
 		}
-		if err := r.harvestOne(ctx, p, uid, res); err != nil {
-			// Logged here with full chain; the message is retried next cycle because
-			// it is still not in the outbox.
+		err = r.harvestOne(ctx, p, uid, res)
+		switch {
+		case err == nil:
+			if r.unreadable.recovered(id) {
+				p.log.Info("previously unreadable message read", "uid", uid, "external_id", id)
+			}
+		case apperr.Is(err, apperr.Permanent):
+			// Retrying next cycle cannot help: log it once, show it in the UI, and
+			// try again hourly in case the cause is fixed on the server.
+			if r.unreadable.failed(p.src, id, uid, permanentReason(err), now) {
+				p.log.Error("harvest failed; retrying hourly", "uid", uid, "external_id", id,
+					"kind", apperr.KindOf(err).String(), "err", err.Error())
+			} else {
+				logRetry(p.log, uid, id, err)
+			}
+		default:
+			// Transient: logged with the full chain and retried next cycle, because
+			// the message is still not in the outbox.
 			p.log.Error("harvest failed", "uid", uid, "kind", apperr.KindOf(err).String(),
 				"err", err.Error())
 		}
 	}
+	r.unreadable.forgetMissing(p.src, present)
+	r.unreadable.refreshAlert(r.alerts)
+}
+
+// permanentReason is the innermost cause of err, short enough for a banner.
+func permanentReason(err error) string {
+	msg := err.Error()
+	if i := strings.LastIndex(msg, ": "); i >= 0 && i+2 < len(msg) {
+		msg = msg[i+2:]
+	}
+	if len(msg) > 120 {
+		msg = msg[:120] + "…"
+	}
+	return msg
 }
 
 func (r *Relay) harvestOne(ctx context.Context, p polled, uid uint32, res *cycleResult) error {
