@@ -58,6 +58,8 @@ Some voicemail lands on the PortaSwitch softswitch instead of Avaya. Set `PORTA_
 
 Each source is handled on its own: if PortaSwitch is down or refuses the login, Avaya voicemails still go out (and the reverse). A refused login raises its own banner (`PortaSwitch login refused for mailbox …`). Every log line about a mailbox carries `source=avaya|porta` and `mailbox=<label>`.
 
+Caller numbers from PortaSwitch get the leading `1` when they are 10-digit North American numbers (Telinta sends `2633826458` where Avaya sends `12633826458`), so the same caller looks the same from both sources. Telinta gives no caller name for voicemail ("Caller #<number>"), so `caller_name` is left out.
+
 It stays read-only like Avaya, with one exception. The PortaOne docs don't say whether downloading marks a message heard. So after downloading an unheard message, vm-relay re-reads its flags. If the download marked it heard, vm-relay sets it back to unheard, so the phone's message light stays on, and logs that it did. It never deletes or moves anything.
 
 API reference: [PortaBilling Account Interface (MR127)](https://docs.portaone.com/API/mr127/AccountInterface/).
@@ -264,6 +266,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 | `check` Porta: HTTP 404 / redirect refused / expected JSON | `PORTA_URL` is not the API base (wrong host, port or path) | Use the account API base, for Telinta `https://mybilling.telinta.com:8445` |
 | `check` Porta: `Server.Session.auth_failed` although the password is right | `PORTA_URL` points at the admin address (port 443), which only accepts admin logins | Use the account port, e.g. `https://mybilling.telinta.com:8445` |
 | Log: `porta: download marked the voicemail heard; set back to unheard` | The server marks messages heard on download | Informational; the message light was restored |
+| Banner: voicemail(s) could not be read | A message in a mailbox has no usable audio (e.g. a format vm-relay cannot convert) | It is logged once and retried hourly, not every cycle; the banner clears when it reads fine or is deleted from the mailbox |
 | Banner: low disk space | Less than `DISK_MIN_FREE_GB` free | Free space on the PC, or lower `AUDIO_MAX_MB` / `AUDIO_KEEP_DAYS` |
 
 ---
