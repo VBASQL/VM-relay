@@ -541,8 +541,8 @@ func TestFetchTelintaShapedReplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if m.CallerNumber != "2633826458" || m.CallerName != "" {
-		t.Errorf("caller = %q / %q, want number 2633826458 and no name", m.CallerName, m.CallerNumber)
+	if m.CallerNumber != "12633826458" || m.CallerName != "" {
+		t.Errorf("caller = %q / %q, want number 12633826458 (leading 1 added, as Avaya sends it) and no name", m.CallerName, m.CallerNumber)
 	}
 	if got := f.params(methodAttachment, 0)["file_name"]; got != "voice_message.au" {
 		t.Errorf("downloaded %v, want the .au over the .g729", got)
@@ -580,6 +580,22 @@ func TestFaxIsReportedOnceThenLeftOut(t *testing.T) {
 	for _, uid := range snap.UIDs {
 		if uid == 12 {
 			t.Error("the fax should be left out of later snapshots")
+		}
+	}
+}
+
+func TestWithCountryCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"2633826458":    "12633826458", // Telinta's 10-digit NANP number
+		"12633826458":   "12633826458", // already has the 1
+		"0633826458":    "0633826458",  // not a NANP area code
+		"1633826458":    "1633826458",  // not a NANP area code
+		"+442071234567": "+442071234567",
+		"202":           "202", // extension
+		"":              "",    // withheld
+	} {
+		if got := withCountryCode(in); got != want {
+			t.Errorf("withCountryCode(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

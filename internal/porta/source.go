@@ -211,6 +211,7 @@ func (s *Source) Fetch(ctx context.Context, uid uint32) (app.RawMessage, error) 
 		// is the number again, not a name.
 		name = ""
 	}
+	number = withCountryCode(number)
 	received, dateOK := parseDeliveryDate(date)
 	if !dateOK {
 		received = s.now()
@@ -319,6 +320,22 @@ func bodyList(bodies []bodyStructure) string {
 func flagsReported(raw json.RawMessage) bool {
 	t := strings.TrimSpace(string(raw))
 	return t != "" && t != "null"
+}
+
+// withCountryCode adds the leading 1 to a 10-digit North American number, so a
+// caller looks the same from both sources: Telinta sends "2633826458" where
+// Avaya sends "12633826458" for the same phone. Only a plain NANP number (area
+// code 2-9xx) is changed; anything else is returned as received.
+func withCountryCode(number string) string {
+	if len(number) != 10 || number[0] < '2' || number[0] > '9' {
+		return number
+	}
+	for _, c := range number {
+		if c < '0' || c > '9' {
+			return number
+		}
+	}
+	return "1" + number
 }
 
 func firstNonEmpty(a, b string) string {
