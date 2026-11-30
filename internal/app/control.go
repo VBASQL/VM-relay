@@ -57,21 +57,24 @@ func (r *Relay) Paused(ctx context.Context) (bool, string) {
 	return true, reason
 }
 
-// AcknowledgeMailboxChange re-baselines UIDVALIDITY to the mailbox's current
+// AcknowledgeMailboxChange re-baselines UIDVALIDITY to each mailbox's current
 // value and clears the alert, after the operator has checked for real new
-// messages. It takes a fresh snapshot so the baseline matches what is live now.
+// messages. It takes fresh snapshots so the baselines match what is live now.
+// The alert stays up unless every source could be re-baselined.
 func (r *Relay) AcknowledgeMailboxChange(ctx context.Context, sourceIP string) error {
-	snap, err := r.src.Snapshot(ctx)
-	if err != nil {
-		return apperr.Wrap("app.AcknowledgeMailboxChange: snapshot", err)
-	}
-	key := "uidvalidity:" + r.cfg.Mailbox
-	if err := r.box.SetMeta(ctx, key, strconv.FormatUint(uint64(snap.UIDValidity), 10)); err != nil {
-		return apperr.Wrap("app.AcknowledgeMailboxChange: set baseline", err)
+	for _, src := range r.sources {
+		snap, err := src.Mail.Snapshot(ctx)
+		if err != nil {
+			return apperr.Wrap(fmt.Sprintf("app.AcknowledgeMailboxChange: snapshot %s mailbox %s", src.Kind, src.Label), err)
+		}
+		if err := r.box.SetMeta(ctx, baselineKey(src), strconv.FormatUint(uint64(snap.UIDValidity), 10)); err != nil {
+			return apperr.Wrap("app.AcknowledgeMailboxChange: set baseline", err)
+		}
+		r.log.Info("mailbox change acknowledged", "action", "ack_uidvalidity",
+			"source", string(src.Kind), "mailbox", src.Label,
+			"uidvalidity", snap.UIDValidity, "source_ip", sourceIP)
 	}
 	r.alerts.Clear(AlertKeyUIDValidity)
-	r.log.Info("mailbox change acknowledged", "action", "ack_uidvalidity",
-		"uidvalidity", snap.UIDValidity, "source_ip", sourceIP)
 	return nil
 }
 

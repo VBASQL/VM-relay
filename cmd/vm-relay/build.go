@@ -13,6 +13,7 @@ import (
 	"github.com/vbasql/vm-relay/internal/config"
 	"github.com/vbasql/vm-relay/internal/logx"
 	"github.com/vbasql/vm-relay/internal/outbox"
+	"github.com/vbasql/vm-relay/internal/porta"
 	"github.com/vbasql/vm-relay/internal/sender"
 	"github.com/vbasql/vm-relay/internal/storage"
 	"github.com/vbasql/vm-relay/internal/web"
@@ -27,6 +28,7 @@ type application struct {
 	logger *logx.Logger
 	box    *outbox.Store
 	src    *avaya.IMAPSource
+	porta  *porta.Source // nil when PORTA_URL is empty
 	snd    *sender.Sender
 	audio  *storage.DiskStore
 	alerts *app.AlertSet
@@ -79,6 +81,14 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 	}
 	closers = append(closers, src.Close)
 
+	sources := []app.Source{{Kind: app.SourceAvaya, Label: cfg.MailboxLabel, Mail: src}}
+	var portaSrc *porta.Source
+	if cfg.Porta.Enabled() {
+		portaSrc = porta.NewSource(cfg.Porta, logger.Logger)
+		closers = append(closers, portaSrc.Close)
+		sources = append(sources, app.Source{Kind: app.SourcePorta, Label: cfg.Porta.Label, Mail: portaSrc})
+	}
+
 	snd := sender.New(cfg.API, http.DefaultTransport, logger.Logger)
 
 	clock := app.SystemClock{}
@@ -91,7 +101,7 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 		}
 	})
 
-	relay := app.NewRelay(src, box, snd, audioStore, storage.NewDisk(), clock, alerts,
+	relay := app.NewRelay(sources, box, snd, audioStore, storage.NewDisk(), clock, alerts,
 		logger.Logger, settingsFrom(cfg), cfg.DataDir)
 	runner := app.NewRunner(relay, cfg.PollInterval, logger.Logger)
 
@@ -99,7 +109,7 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 	ui := web.New(cfg, box, audioStore, storage.NewDisk(), relay, runner, alerts, logger.Ring, tester, logger.Logger)
 
 	return &application{
-		cfg: cfg, logger: logger, box: box, src: src, snd: snd, audio: audioStore,
+		cfg: cfg, logger: logger, box: box, src: src, porta: portaSrc, snd: snd, audio: audioStore,
 		alerts: alerts, relay: relay, runner: runner, web: ui, closed: closers,
 	}, nil
 }
@@ -122,7 +132,8 @@ func (a *application) run(ctx context.Context) error {
 		}
 	}()
 	a.logger.Info("service started", "version", version, "env", a.cfg.EnvPath,
-		"send_enabled", a.cfg.SendEnabled, "mailbox", a.cfg.MailboxLabel)
+		"send_enabled", a.cfg.SendEnabled, "mailbox", a.cfg.MailboxLabel,
+		"porta_enabled", a.cfg.Porta.Enabled(), "porta_mailbox", a.cfg.Porta.Label)
 	a.runner.Run(ctx)
 	return nil
 }
@@ -131,7 +142,6 @@ func (a *application) run(ctx context.Context) error {
 func settingsFrom(cfg *config.Config) app.Settings {
 	return app.Settings{
 		SiteName:         cfg.SiteName,
-		Mailbox:          cfg.MailboxLabel,
 		MaxSendsPerMin:   cfg.API.MaxSendsPerMin,
 		SendEnabled:      cfg.SendEnabled,
 		Cutover:          cutoverFrom(cfg.Cutover),

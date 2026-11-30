@@ -58,7 +58,7 @@ func catchUpHarness(t *testing.T, failStatus int) (*harness, string) {
 		return Result{HTTPStatus: 201}, nil
 	}
 	_ = h.relay.RunCycle(context.Background(), 1)
-	id5 := ExternalID("hf", "202", 100, 5)
+	id5 := ExternalID(SourceAvaya, "hf", "202", 100, 5)
 	if vm, _, _ := h.box.Get(context.Background(), id5); vm.State != StateRetrying {
 		t.Fatalf("uid 5 state = %s, want retrying", vm.State)
 	}
@@ -67,7 +67,7 @@ func catchUpHarness(t *testing.T, failStatus int) (*harness, string) {
 	h.clock.advance(10 * time.Second) // uid 5 not due yet (1 min backoff)
 	h.addMessage(6, h.clock.Now())
 	_ = h.relay.RunCycle(context.Background(), 2)
-	if vm, _, _ := h.box.Get(context.Background(), ExternalID("hf", "202", 100, 6)); vm.State != StateDelivered {
+	if vm, _, _ := h.box.Get(context.Background(), ExternalID(SourceAvaya, "hf", "202", 100, 6)); vm.State != StateDelivered {
 		t.Fatalf("uid 6 state = %s, want delivered", vm.State)
 	}
 	return h, id5

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -13,7 +14,7 @@ import (
 // Relay runs one cycle at a time. Every dependency is passed in, never created
 // here, so a test can run a full cycle against fakes in milliseconds.
 type Relay struct {
-	src     MailSource
+	sources []Source
 	box     Outbox
 	up      Uploader
 	audio   AudioStore
@@ -30,11 +31,12 @@ type Relay struct {
 	serviceStart time.Time
 }
 
-// NewRelay wires the cycle. dataDir is the volume checked for free space.
-func NewRelay(src MailSource, box Outbox, up Uploader, audio AudioStore, disk Disk,
+// NewRelay wires the cycle over one or more sources, polled in the given order.
+// dataDir is the volume checked for free space.
+func NewRelay(sources []Source, box Outbox, up Uploader, audio AudioStore, disk Disk,
 	clock Clock, alerts *AlertSet, log *slog.Logger, cfg Settings, dataDir string) *Relay {
 	return &Relay{
-		src: src, box: box, up: up, audio: audio, disk: disk, clock: clock,
+		sources: sources, box: box, up: up, audio: audio, disk: disk, clock: clock,
 		alerts: alerts, log: log, cfg: cfg, dataDir: dataDir,
 		throttle:     newThrottle(cfg.MaxSendsPerMin),
 		sleep:        sleepCtx,
@@ -63,10 +65,21 @@ type cycleResult struct {
 	found, added, skipped, sent, retried, failed int
 }
 
-// RunCycle runs one full cycle. It returns an error only for a cycle-wide
-// failure (e.g. the mailbox could not be opened). Per-message failures are
-// recorded on their rows and logged, and do not fail the cycle, so one bad
-// message cannot stop the service.
+// polled is one source that answered this cycle's snapshot.
+type polled struct {
+	src      Source
+	log      *slog.Logger
+	snap     Snapshot
+	firstRun bool
+	changed  bool // UIDVALIDITY differs from the stored baseline
+}
+
+// RunCycle runs one full cycle. Every source is polled in turn; one that cannot
+// be reached is reported and skipped while the others carry on, so a PortaSwitch
+// outage never stops Avaya voicemails (or the reverse). It returns each failed
+// source's error (joined), or nil. Per-message failures are recorded on their
+// rows and logged, and do not fail the cycle, so one bad message cannot stop
+// the service.
 func (r *Relay) RunCycle(ctx context.Context, cycle int64) (err error) {
 	log := r.log.With("cycle", cycle)
 	start := r.clock.Now()
@@ -82,32 +95,33 @@ func (r *Relay) RunCycle(ctx context.Context, cycle int64) (err error) {
 
 	log.Debug("cycle start")
 
-	snap, err := r.src.Snapshot(ctx)
-	if err != nil {
-		// Auth means every attempt will fail the same way: pause and alert.
-		if apperr.Is(err, apperr.Auth) {
-			r.alerts.Raise(AlertKeyAuth, AlertError, "Avaya login refused; sending paused")
+	var ready []polled
+	var srcErrs []error
+	for _, src := range r.sources {
+		p, perr := r.poll(ctx, log, src)
+		if perr != nil {
+			srcErrs = append(srcErrs, perr)
+			continue
 		}
-		return apperr.Wrap("app.RunCycle: snapshot", err)
+		ready = append(ready, p)
 	}
-	r.alerts.Clear(AlertKeyAuth)
-	// Heartbeat for the dashboard (ignore write errors: it is only a display aid).
-	_ = r.box.SetMeta(ctx, MetaLastAvayaLogin, fmt.Sprint(r.clock.Now().UnixMilli()))
-	log.Info("mailbox snapshot", "uidvalidity", snap.UIDValidity, "messages", len(snap.UIDs))
-
-	firstRun, err := r.checkIntegrity(ctx, log, snap)
-	if err != nil {
-		return err
+	if len(ready) == 0 {
+		// No mailbox answered: nothing new to record, and sending waits until a
+		// source is back, as it did with a single source.
+		return joinErrs(srcErrs)
 	}
+	r.updateIntegrityAlert(ready)
 	if r.alerts.Has(AlertKeyUIDValidity) {
 		// Paused on an unacknowledged mailbox rebuild. Harvest nothing, send
 		// nothing, until the operator acknowledges it in the UI.
 		log.Warn("sending paused: UIDVALIDITY change not acknowledged")
-		return nil
+		return joinErrs(srcErrs)
 	}
 
 	res := cycleResult{}
-	r.harvest(ctx, log, snap, firstRun, &res)
+	for _, p := range ready {
+		r.harvest(ctx, p, &res)
+	}
 
 	if r.sendingEnabled(ctx) {
 		r.sendDue(ctx, log, &res)
@@ -118,81 +132,159 @@ func (r *Relay) RunCycle(ctx context.Context, cycle int64) (err error) {
 	r.maybeCleanup(ctx, log)
 	r.refreshAlerts(ctx, log)
 
-	_ = r.box.SetMeta(ctx, MetaLastCycleOK, fmt.Sprint(r.clock.Now().UnixMilli()))
+	if len(srcErrs) == 0 {
+		_ = r.box.SetMeta(ctx, MetaLastCycleOK, fmt.Sprint(r.clock.Now().UnixMilli()))
+	}
 	log.Info("cycle done",
 		"found", res.found, "added", res.added, "skipped", res.skipped,
 		"sent", res.sent, "retried", res.retried, "failed", res.failed,
+		"sources_failed", len(srcErrs),
 		"duration_ms", r.clock.Now().Sub(start).Milliseconds())
-	return nil
+	return joinErrs(srcErrs)
+}
+
+// joinErrs returns nil, the single error unchanged, or all of them joined.
+func joinErrs(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
+}
+
+// poll takes one source's snapshot and checks its baseline. A refused login
+// raises that source's own alert; any failure is returned wrapped with the
+// source and label, for the Runner to log once.
+func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (polled, error) {
+	log := cycleLog.With("source", string(src.Kind), "mailbox", src.Label)
+	authKey := SourceAuthAlertKey(src.Kind)
+
+	snap, err := src.Mail.Snapshot(ctx)
+	if err != nil {
+		// Auth means every attempt will fail the same way until the credential
+		// is fixed: alert, so it is not only in the log.
+		if apperr.Is(err, apperr.Auth) {
+			r.alerts.Raise(authKey, AlertError, fmt.Sprintf(
+				"%s login refused for mailbox %s: its voicemails are not being collected. Fix the credentials in .env.",
+				src.Kind.Display(), src.Label))
+		}
+		return polled{}, apperr.Wrap(fmt.Sprintf("app.RunCycle: snapshot %s mailbox %s", src.Kind, src.Label), err)
+	}
+	r.alerts.Clear(authKey)
+	// Heartbeat for the dashboard (ignore write errors: it is only a display aid).
+	if key := loginMetaKey(src.Kind); key != "" {
+		_ = r.box.SetMeta(ctx, key, fmt.Sprint(r.clock.Now().UnixMilli()))
+	}
+	log.Info("mailbox snapshot", "uidvalidity", snap.UIDValidity, "messages", len(snap.UIDs))
+
+	firstRun, changed, err := r.checkIntegrity(ctx, log, src, snap)
+	if err != nil {
+		return polled{}, err
+	}
+	return polled{src: src, log: log, snap: snap, firstRun: firstRun, changed: changed}, nil
+}
+
+// loginMetaKey is the dashboard heartbeat key for a source.
+func loginMetaKey(kind SourceKind) string {
+	switch kind {
+	case SourceAvaya:
+		return MetaLastAvayaLogin
+	case SourcePorta:
+		return MetaLastPortaLogin
+	default:
+		return ""
+	}
+}
+
+// baselineKey is the meta key holding a source's UIDVALIDITY baseline. Avaya
+// keeps the original key so existing installs keep their baseline.
+func baselineKey(src Source) string {
+	if src.Kind == SourceAvaya {
+		return "uidvalidity:" + src.Label
+	}
+	return "uidvalidity:" + string(src.Kind) + ":" + src.Label
 }
 
 // checkIntegrity compares the mailbox's UIDVALIDITY with the stored baseline.
 // Returns firstRun=true when no baseline existed yet (so harvest applies the
-// cutover policy). A changed baseline raises an Integrity alert and pauses.
+// cutover policy), and changed=true when the baseline differs; the caller then
+// raises the Integrity alert and pauses.
 // Ref: RFC 3501 §2.3.1.1 — a changed UIDVALIDITY means UIDs were reassigned, so
 // our stored UIDs no longer identify the same messages.
-func (r *Relay) checkIntegrity(ctx context.Context, log *slog.Logger, snap Snapshot) (firstRun bool, err error) {
-	key := "uidvalidity:" + r.cfg.Mailbox
+func (r *Relay) checkIntegrity(ctx context.Context, log *slog.Logger, src Source, snap Snapshot) (firstRun, changed bool, err error) {
+	key := baselineKey(src)
 	stored, ok, err := r.box.Meta(ctx, key)
 	if err != nil {
-		return false, apperr.Wrap("app.checkIntegrity: read baseline", err)
+		return false, false, apperr.Wrap("app.checkIntegrity: read baseline", err)
 	}
 	if !ok {
 		// First run for this mailbox: record the baseline now. Harvest will apply
 		// the cutover policy to the messages already present.
 		if err := r.box.SetMeta(ctx, key, fmt.Sprint(snap.UIDValidity)); err != nil {
-			return false, apperr.Wrap("app.checkIntegrity: set baseline", err)
+			return false, false, apperr.Wrap("app.checkIntegrity: set baseline", err)
 		}
 		log.Info("first run: baseline established", "uidvalidity", snap.UIDValidity)
-		return true, nil
+		return true, false, nil
 	}
 	if stored != fmt.Sprint(snap.UIDValidity) {
-		r.alerts.Raise(AlertKeyUIDValidity, AlertError,
-			fmt.Sprintf("Mailbox changed (UIDVALIDITY %s→%d): sending paused. Acknowledge in the UI after checking for real new messages.",
-				stored, snap.UIDValidity))
 		log.Error("UIDVALIDITY changed", "old", stored, "new", snap.UIDValidity)
-		return false, nil
+		r.alerts.Raise(AlertKeyUIDValidity, AlertError,
+			fmt.Sprintf("%s mailbox %s changed (UIDVALIDITY %s→%d): sending paused. Acknowledge in the UI after checking for real new messages.",
+				src.Kind.Display(), src.Label, stored, snap.UIDValidity))
+		return false, true, nil
 	}
-	r.alerts.Clear(AlertKeyUIDValidity)
-	return false, nil
+	return false, false, nil
 }
 
-// harvest records every UID not already in the outbox.
-func (r *Relay) harvest(ctx context.Context, log *slog.Logger, snap Snapshot, firstRun bool, res *cycleResult) {
-	for _, uid := range snap.UIDs {
+// updateIntegrityAlert clears the mailbox-changed alert once every source that
+// answered matches its baseline again.
+//
+// Why only then: with several sources, one that always matches (PortaSwitch has
+// no UIDVALIDITY) must not clear the alert another source just raised.
+func (r *Relay) updateIntegrityAlert(ready []polled) {
+	for _, p := range ready {
+		if p.changed {
+			return
+		}
+	}
+	r.alerts.Clear(AlertKeyUIDValidity)
+}
+
+// harvest records every UID of one source not already in the outbox.
+func (r *Relay) harvest(ctx context.Context, p polled, res *cycleResult) {
+	for _, uid := range p.snap.UIDs {
 		res.found++
-		known, err := r.box.Known(ctx, r.cfg.Mailbox, snap.UIDValidity, uid)
+		known, err := r.box.Known(ctx, p.src.Label, p.snap.UIDValidity, uid)
 		if err != nil {
 			// A read failure on one UID must not skip the rest silently.
-			log.Error("outbox lookup failed", "uid", uid, "err", apperr.Wrap("Known", err).Error())
+			p.log.Error("outbox lookup failed", "uid", uid, "err", apperr.Wrap("Known", err).Error())
 			continue
 		}
 		if known {
 			continue
 		}
-		if err := r.harvestOne(ctx, log, snap, uid, firstRun, res); err != nil {
+		if err := r.harvestOne(ctx, p, uid, res); err != nil {
 			// Logged here with full chain; the message is retried next cycle because
 			// it is still not in the outbox.
-			log.Error("harvest failed", "uid", uid, "kind", apperr.KindOf(err).String(),
+			p.log.Error("harvest failed", "uid", uid, "kind", apperr.KindOf(err).String(),
 				"err", err.Error())
 		}
 	}
 }
 
-func (r *Relay) harvestOne(ctx context.Context, log *slog.Logger, snap Snapshot, uid uint32, firstRun bool, res *cycleResult) error {
-	msg, err := r.src.Fetch(ctx, uid)
+func (r *Relay) harvestOne(ctx context.Context, p polled, uid uint32, res *cycleResult) error {
+	msg, err := p.src.Mail.Fetch(ctx, uid)
 	if err != nil {
 		return apperr.Wrap(fmt.Sprintf("app.harvestOne: fetch uid %d", uid), err)
 	}
 
-	id := ExternalID(r.cfg.SiteName, r.cfg.Mailbox, snap.UIDValidity, uid)
+	id := ExternalID(p.src.Kind, r.cfg.SiteName, p.src.Label, p.snap.UIDValidity, uid)
 	if err := r.audio.Save(id, msg.WAV); err != nil {
 		return apperr.New(apperr.Internal, "app.harvestOne: save audio", err)
 	}
 
 	state := StateNew
 	reason := "new"
-	if firstRun {
+	if p.firstRun {
 		if skip, why := r.cutoverSkips(msg.ReceivedAt); skip {
 			state = StateSkipped
 			reason = why
@@ -201,8 +293,8 @@ func (r *Relay) harvestOne(ctx context.Context, log *slog.Logger, snap Snapshot,
 
 	v := Voicemail{
 		ExternalID:      id,
-		Mailbox:         r.cfg.Mailbox,
-		UIDValidity:     snap.UIDValidity,
+		Mailbox:         p.src.Label,
+		UIDValidity:     p.snap.UIDValidity,
 		UID:             uid,
 		ReceivedAt:      msg.ReceivedAt,
 		CallerName:      msg.CallerName,
@@ -222,10 +314,10 @@ func (r *Relay) harvestOne(ctx context.Context, log *slog.Logger, snap Snapshot,
 
 	if state == StateSkipped {
 		res.skipped++
-		log.Info("message skipped at cutover", "uid", uid, "external_id", id, "reason", reason)
+		p.log.Info("message skipped at cutover", "uid", uid, "external_id", id, "reason", reason)
 	} else {
 		res.added++
-		log.Info("new message found", "uid", uid, "external_id", id,
+		p.log.Info("new message found", "uid", uid, "external_id", id,
 			"received", msg.ReceivedAt.Format(time.RFC3339),
 			"caller_number", msg.CallerNumber, // masked by the log handler
 			"duration_s", msg.DurationSeconds, "audio_format", msg.AudioFormat)

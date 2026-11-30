@@ -45,7 +45,22 @@ Only connections from the PC outward are used: PC → Avaya and PC → API. Noth
 | `failed` | Other 4xx, or 24 h of retries | Alert; can be re-sent from the UI |
 | `skipped` | Already in the mailbox when vm-relay first went live | Can be sent manually from the UI |
 
-Each voicemail's `external_id` is `avaya:<SITE_NAME>:<mailbox>:<uidvalidity>:<uid>`, and retries always reuse it.
+Each voicemail's `external_id` is `<source>:<SITE_NAME>:<mailbox>:<uidvalidity>:<uid>`, e.g. `avaya:hf-main:200:1234:1635` or `porta:hf-main:200:0:42`, and retries always reuse it.
+
+### Second source: PortaSwitch (Telinta)
+
+Some voicemail lands on the PortaSwitch softswitch instead of Avaya. Set `PORTA_URL` and vm-relay polls that voicemail box too, every cycle, next to Avaya:
+
+1. Signs in to the PortaBilling API as the box's account (`Session/login`).
+2. Lists the box (`Account/get_mailbox_message_list`); faxes in the same box are ignored.
+3. For each new message, reads its details and downloads the audio as WAV (`Account/get_mailbox_message_attachment`, `format=wav`).
+4. Records it in the same outbox and sends it through the same API, labelled with `PORTA_MAILBOX_LABEL`.
+
+Each source is handled on its own: if PortaSwitch is down or refuses the login, Avaya voicemails still go out (and the reverse). A refused login raises its own banner (`PortaSwitch login refused for mailbox …`). Every log line about a mailbox carries `source=avaya|porta` and `mailbox=<label>`.
+
+It stays read-only like Avaya, with one exception. The PortaOne docs don't say whether downloading marks a message heard. So after downloading an unheard message, vm-relay re-reads its flags. If the download marked it heard, vm-relay sets it back to unheard, so the phone's message light stays on, and logs that it did. It never deletes or moves anything.
+
+API reference: [PortaBilling Account Interface (MR127)](https://docs.portaone.com/API/mr127/AccountInterface/).
 
 ---
 
@@ -129,6 +144,11 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `IMAP_PASSWORD` | *(empty)* | Mailbox voicemail code |
 | `MAILBOX_LABEL` | `202` | Value sent to the API as `mailbox` |
 | `POLL_SECONDS` | `30` | Time between cycles. Each cycle is one short read-only IMAP login |
+| `PORTA_URL` | *(empty)* | PortaBilling API base of the account self-care portal, for Telinta `https://mybilling.telinta.com:8445`: account logins work only on the **account** port (8445), not the admin address. With or without `/rest`. Empty turns the PortaSwitch source off. Must be https |
+| `PORTA_LOGIN` | *(empty)* | The voicemail box's account login (usually the phone number / account ID). Required when `PORTA_URL` is set |
+| `PORTA_PASSWORD` | *(empty)* | The account's self-care password |
+| `PORTA_API_TOKEN` | *(empty)* | An API token for `PORTA_LOGIN`, used instead of the password (needed if the account has multi-factor sign-in) |
+| `PORTA_MAILBOX_LABEL` | `PORTA_LOGIN` | Value sent to the API as `mailbox` for PortaSwitch voicemails, and shown in logs |
 | `API_URL` | `https://voicemail-portal.mosaict.com/api/v1/voicemails` | Lustigman endpoint |
 | `API_TOKEN` | *(empty)* | Bearer token |
 | `API_TIMEOUT_SECONDS` | `30` | Per-request timeout |
@@ -240,6 +260,10 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 | Messages `retrying` | API or network unreachable | Retries continue automatically; check the error chain in the message details |
 | Banner: mailbox changed (UIDVALIDITY) | Mailbox rebuilt, restored or the server upgraded | Check for real new messages in the UI, then acknowledge the banner to re-baseline |
 | Banner: no success in 15 minutes | PC network, Avaya or API down | Run `vm-relay check` to see which part fails |
+| Banner: PortaSwitch login refused | Wrong `PORTA_LOGIN`/`PORTA_PASSWORD`, expired token, or multi-factor sign-in on the account | Fix the value (or use `PORTA_API_TOKEN`) and restart; Avaya keeps working meanwhile |
+| `check` Porta: HTTP 404 / redirect refused / expected JSON | `PORTA_URL` is not the API base (wrong host, port or path) | Use the account API base, for Telinta `https://mybilling.telinta.com:8445` |
+| `check` Porta: `Server.Session.auth_failed` although the password is right | `PORTA_URL` points at the admin address (port 443), which only accepts admin logins | Use the account port, e.g. `https://mybilling.telinta.com:8445` |
+| Log: `porta: download marked the voicemail heard; set back to unheard` | The server marks messages heard on download | Informational; the message light was restored |
 | Banner: low disk space | Less than `DISK_MIN_FREE_GB` free | Free space on the PC, or lower `AUDIO_MAX_MB` / `AUDIO_KEEP_DAYS` |
 
 ---
@@ -274,6 +298,8 @@ cmd/vm-relay/        entry point: builds and wires every component
 internal/app/        the cycle (business rules, behind interfaces)
 internal/config/     .env loading and validation
 internal/avaya/      IMAP read-only client, header parsing
+internal/porta/      PortaSwitch (Telinta) voicemail over the PortaBilling API
+internal/callerid/   caller name/number from a voicemail's From header
 internal/audio/      WAV parsing, µ-law/A-law → PCM
 internal/outbox/     SQLite store: states, attempts, history
 internal/sender/     multipart upload, throttle, response handling

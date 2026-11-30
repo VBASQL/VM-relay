@@ -9,6 +9,7 @@ import (
 
 	"github.com/vbasql/vm-relay/internal/avaya"
 	"github.com/vbasql/vm-relay/internal/config"
+	"github.com/vbasql/vm-relay/internal/porta"
 	"github.com/vbasql/vm-relay/internal/sender"
 )
 
@@ -50,6 +51,16 @@ func (c *checker) avayaStatus(ctx context.Context) (uidValidity uint32, messages
 		return 0, 0, err
 	}
 	return snap.UIDValidity, len(snap.UIDs), nil
+}
+
+// portaStatus signs in to PortaBilling and lists the voicemail box once. It
+// changes nothing: listing never marks a message heard.
+func portaStatus(ctx context.Context, src *porta.Source) (int, error) {
+	snap, err := src.Snapshot(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return len(snap.UIDs), nil
 }
 
 // TestAPI confirms the endpoint is reachable over verified TLS. Any HTTP response
@@ -99,18 +110,39 @@ func cmdCheck(args []string) error {
 	fmt.Printf("  env:        %s\n", cfg.EnvPath)
 	fmt.Printf("  IMAP:       %s (user %s)\n", cfg.IMAP.Addr(), cfg.IMAP.User)
 
+	// Every part is tested even after one fails, so a single run shows the whole
+	// picture (e.g. PortaSwitch fine while Avaya is unreachable from this PC).
+	failed := 0
 	validity, count, err := chk.avayaStatus(ctx)
 	if err != nil {
 		fmt.Printf("  Avaya:      FAIL: %v\n", err)
-		return fmt.Errorf("check failed")
+		failed++
+	} else {
+		fmt.Printf("  Avaya:      OK (UIDVALIDITY=%d, %d message(s), read-only)\n", validity, count)
 	}
-	fmt.Printf("  Avaya:      OK (UIDVALIDITY=%d, %d message(s), read-only)\n", validity, count)
+
+	if a.porta != nil {
+		fmt.Printf("  Porta:      %s (login %s, mailbox %s)\n", cfg.Porta.URL, cfg.Porta.Login, cfg.Porta.Label)
+		n, err := portaStatus(ctx, a.porta)
+		if err != nil {
+			fmt.Printf("  Porta:      FAIL: %v\n", err)
+			failed++
+		} else {
+			fmt.Printf("  Porta:      OK (%d voicemail(s), read-only)\n", n)
+		}
+	} else {
+		fmt.Printf("  Porta:      off (PORTA_URL empty)\n")
+	}
 
 	if err := chk.TestAPI(ctx); err != nil {
 		fmt.Printf("  API:        FAIL: %v\n", err)
-		return fmt.Errorf("check failed")
+		failed++
+	} else {
+		fmt.Printf("  API:        reachable: %s\n", cfg.API.URL)
 	}
-	fmt.Printf("  API:        reachable: %s\n", cfg.API.URL)
 	fmt.Printf("  UI:         http://%s  (nothing was sent)\n", cfg.UI.Listen)
+	if failed > 0 {
+		return fmt.Errorf("check failed: %d part(s) failed", failed)
+	}
 	return nil
 }
