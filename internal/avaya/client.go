@@ -177,6 +177,47 @@ func (s *IMAPSource) Fetch(ctx context.Context, uid uint32) (app.RawMessage, err
 	return parsed, nil
 }
 
+// MarkRead sets \Seen on the given UIDs, after the API accepted them, so
+// Voicemail Pro housekeeping (which deletes only read messages) can clear them.
+//
+// It SELECTs the mailbox read-write for this one command, refuses if the
+// UIDVALIDITY is not the one the UIDs belong to, issues a silent UID STORE
+// +FLAGS (\Seen), and leaves the mailbox to be re-EXAMINEd read-only by the
+// next Fetch. It never deletes, moves or expunges.
+// Ref: RFC 3501 §6.3.1 (SELECT), §6.4.6 (STORE), §2.3.1.1 (UIDVALIDITY).
+func (s *IMAPSource) MarkRead(ctx context.Context, validity uint32, uids []uint32) error {
+	const op = "avaya.MarkRead"
+	if len(uids) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.c == nil {
+		if err := s.connectLocked(ctx); err != nil {
+			return err
+		}
+	}
+	// The next Fetch must re-EXAMINE, whatever happens below.
+	s.selected = false
+	status, err := s.c.Select(mailboxName, false)
+	if err != nil {
+		return apperr.New(apperr.Retryable, op, fmt.Errorf("SELECT %s: %w", mailboxName, err))
+	}
+	if status.UidValidity != validity {
+		return apperr.New(apperr.Integrity, op, fmt.Errorf(
+			"UIDVALIDITY is %d, expected %d: mailbox rebuilt, nothing marked", status.UidValidity, validity))
+	}
+	seqset := new(imap.SeqSet)
+	seqset.AddNum(uids...)
+	item := imap.FormatFlagsOp(imap.AddFlags, true) // +FLAGS.SILENT
+	if err := s.c.UidStore(seqset, item, []interface{}{imap.SeenFlag}, nil); err != nil {
+		return apperr.New(apperr.Retryable, op, fmt.Errorf("UID STORE %d message(s) +FLAGS (\\Seen): %w", len(uids), err))
+	}
+	s.log.Debug("imap marked read", "mailbox", mailboxName, "messages", len(uids))
+	return nil
+}
+
 // Close logs out and drops the connection.
 func (s *IMAPSource) Close() error {
 	s.mu.Lock()

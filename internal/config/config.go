@@ -32,6 +32,7 @@ type Config struct {
 	Cutover         Cutover
 	RetryGiveUp     time.Duration
 	SendEnabled     bool
+	MarkRead        bool // MARK_READ_AFTER_DELIVERY
 	AlertNoSuccess  time.Duration
 	DataDir         string
 	AudioDir        string
@@ -198,6 +199,7 @@ func Load(path string) (*Config, error) {
 	cfg.Cutover = v.cutover("CUTOVER")
 	cfg.RetryGiveUp = time.Duration(v.intRange("RETRY_GIVE_UP_HOURS", 24, 1, 24*30)) * time.Hour
 	cfg.SendEnabled = v.boolean("SEND_ENABLED", false)
+	cfg.MarkRead = v.boolean("MARK_READ_AFTER_DELIVERY", false)
 	cfg.API.SendEnabled = cfg.SendEnabled
 	cfg.API.RetryGiveUp = cfg.RetryGiveUp
 

@@ -151,6 +151,10 @@ type Settings struct {
 	HistoryKeep      time.Duration
 	DiskMinFreeBytes int64
 	AlertNoSuccess   time.Duration
+	// MarkRead marks each voicemail read in its mailbox once the API has
+	// accepted it, so mailbox housekeeping (which deletes only read messages)
+	// can clear it. Off by default: it turns the message-waiting light off.
+	MarkRead bool
 }
 
 // CutoverPolicy decides whether a message already in the mailbox at first run is

@@ -244,7 +244,7 @@ func (r *Relay) Cleanup(ctx context.Context) error {
 		r.alerts.Clear(AlertKeyUndeliveredCap)
 	}
 
-	purged, err := r.box.PurgeHistory(ctx, now.Add(-r.cfg.HistoryKeep))
+	purged, err := r.purgeHistory(ctx, now.Add(-r.cfg.HistoryKeep))
 	if err != nil {
 		return apperr.Wrap("app.Cleanup: purge history", err)
 	}

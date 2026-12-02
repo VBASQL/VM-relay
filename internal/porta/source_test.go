@@ -599,3 +599,21 @@ func TestWithCountryCode(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkReadSetsSeenFlag(t *testing.T) {
+	f := newFakePorta(t)
+	s := f.source(t, config.Porta{})
+	if err := s.MarkRead(context.Background(), 0, []uint32{12, 9}); err != nil {
+		t.Fatalf("MarkRead: %v", err)
+	}
+	p := f.params(methodSetFlag, 0)
+	if p["action"] != "set_flag" || p["flag"] != "Seen" {
+		t.Errorf("params = %v, want set_flag Seen", p)
+	}
+	if uids, _ := p["message_uids"].([]any); len(uids) != 2 {
+		t.Errorf("message_uids = %v, want both", p["message_uids"])
+	}
+	if err := s.MarkRead(context.Background(), 5, []uint32{12}); !apperr.Is(err, apperr.Integrity) {
+		t.Errorf("err = %v, want Integrity for a non-zero UIDVALIDITY", err)
+	}
+}

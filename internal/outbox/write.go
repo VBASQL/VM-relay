@@ -157,31 +157,107 @@ func (s *Store) DeleteMeta(ctx context.Context, key string) error {
 	return nil
 }
 
-// PurgeHistory removes finished rows (delivered/failed/skipped) whose updated_at
-// is older than before, and their attempts. Undelivered rows (new/retrying) are
-// never purged. Returns how many messages were removed.
-func (s *Store) PurgeHistory(ctx context.Context, before time.Time) (int, error) {
-	const op = "outbox.PurgeHistory"
+// PurgeCandidates returns up to limit finished rows (delivered/failed/skipped)
+// not updated since before. Undelivered rows (new/retrying) are never returned.
+func (s *Store) PurgeCandidates(ctx context.Context, before time.Time, limit int) ([]string, error) {
+	const op = "outbox.PurgeCandidates"
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT external_id FROM messages
+		  WHERE state IN ('delivered','failed','skipped') AND updated_at < ? AND updated_at <> ''
+		  ORDER BY updated_at ASC LIMIT ?`, fmtTime(before), limit)
+	if err != nil {
+		return nil, apperr.New(apperr.Integrity, op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, apperr.New(apperr.Integrity, op, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apperr.New(apperr.Integrity, op, err)
+	}
+	return ids, nil
+}
+
+// DeleteHistory removes the given finished rows and their attempts in one
+// transaction. An undelivered row is never deleted, even if listed.
+func (s *Store) DeleteHistory(ctx context.Context, ids []string) (int, error) {
+	const op = "outbox.DeleteHistory"
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	cutoff := fmtTime(before)
-	const cond = `state IN ('delivered','failed','skipped') AND updated_at < ? AND updated_at <> ''`
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM attempts WHERE external_id IN (SELECT external_id FROM messages WHERE `+cond+`)`,
-		cutoff); err != nil {
-		return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("delete attempts: %w", err))
+	n := 0
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM messages WHERE external_id=? AND state IN ('delivered','failed','skipped')`, id)
+		if err != nil {
+			return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("delete message %s: %w", id, err))
+		}
+		if k, _ := res.RowsAffected(); k == 0 {
+			continue
+		}
+		n++
+		if _, err := tx.ExecContext(ctx, `DELETE FROM attempts WHERE external_id=?`, id); err != nil {
+			return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("delete attempts %s: %w", id, err))
+		}
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE `+cond, cutoff)
-	if err != nil {
-		return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("delete messages: %w", err))
-	}
-	n, _ := res.RowsAffected()
 	if err := tx.Commit(); err != nil {
 		return 0, apperr.New(apperr.Integrity, op, fmt.Errorf("commit: %w", err))
 	}
-	return int(n), nil
+	return n, nil
+}
+
+// PendingRead returns up to limit delivered rows whose external_id starts with
+// idPrefix and that are not yet marked read, oldest delivery first.
+func (s *Store) PendingRead(ctx context.Context, idPrefix string, limit int) ([]app.Voicemail, error) {
+	const op = "outbox.PendingRead"
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+messageColumns+` FROM messages
+		  WHERE state=? AND marked_read_at='' AND substr(external_id, 1, ?)=?
+		  ORDER BY delivered_at ASC LIMIT ?`,
+		string(app.StateDelivered), len(idPrefix), idPrefix, limit)
+	if err != nil {
+		return nil, apperr.New(apperr.Integrity, op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []app.Voicemail
+	for rows.Next() {
+		v, err := scanMessage(rows)
+		if err != nil {
+			return nil, apperr.New(apperr.Integrity, op, err)
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apperr.New(apperr.Integrity, op, err)
+	}
+	return out, nil
+}
+
+// SetMarkedRead records the time these rows were marked read (or found gone).
+// It does not touch updated_at, so history age is unchanged.
+func (s *Store) SetMarkedRead(ctx context.Context, ids []string, at time.Time) error {
+	const op = "outbox.SetMarkedRead"
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return apperr.New(apperr.Integrity, op, fmt.Errorf("begin: %w", err))
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE messages SET marked_read_at=? WHERE external_id=?`, fmtTime(at), id); err != nil {
+			return apperr.New(apperr.Integrity, op, fmt.Errorf("update %s: %w", id, err))
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return apperr.New(apperr.Integrity, op, fmt.Errorf("commit: %w", err))
+	}
+	return nil
 }

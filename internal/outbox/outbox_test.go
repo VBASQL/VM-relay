@@ -2,8 +2,10 @@ package outbox
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -144,7 +146,7 @@ func TestRequeueAndMarkSkipped(t *testing.T) {
 	}
 }
 
-func TestPurgeHistoryKeepsUndelivered(t *testing.T) {
+func TestHistoryDeletionKeepsUndelivered(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	old := time.Now().Add(-100 * 24 * time.Hour)
@@ -156,12 +158,20 @@ func TestPurgeHistoryKeepsUndelivered(t *testing.T) {
 	undelivered := sampleVM("new-old", 2, old)
 	_ = s.Add(ctx, undelivered) // stays new, updated_at = old
 
-	n, err := s.PurgeHistory(ctx, time.Now().Add(-90*24*time.Hour))
+	ids, err := s.PurgeCandidates(ctx, time.Now().Add(-90*24*time.Hour), 100)
 	if err != nil {
-		t.Fatalf("PurgeHistory: %v", err)
+		t.Fatalf("PurgeCandidates: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != "delivered-old" {
+		t.Fatalf("candidates = %v, want only delivered-old", ids)
+	}
+	// Even if asked to, DeleteHistory never removes an undelivered row.
+	n, err := s.DeleteHistory(ctx, []string{"delivered-old", "new-old"})
+	if err != nil {
+		t.Fatalf("DeleteHistory: %v", err)
 	}
 	if n != 1 {
-		t.Errorf("purged %d, want 1", n)
+		t.Errorf("deleted %d, want 1", n)
 	}
 	if _, ok, _ := s.Get(ctx, "new-old"); !ok {
 		t.Error("undelivered row was purged; it must never be")
@@ -287,4 +297,69 @@ func TestRequeueAuthFailedOnlyTouchesTokenFailures(t *testing.T) {
 			t.Errorf("%s state = %s, want %s", id, v.State, st)
 		}
 	}
+}
+
+func TestPendingReadAndSetMarkedRead(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i, id := range []string{"avaya:hf:200:1:1", "avaya:hf:200:1:2", "porta:hf:soft:0:3"} {
+		v := sampleVM(id, uint32(i+1), now)
+		v.Mailbox = id // keep the (mailbox, uidvalidity, uid) index unique in this test
+		_ = s.Add(ctx, v)
+	}
+	_ = s.RecordAttempt(ctx, "avaya:hf:200:1:1", app.Attempt{At: now, HTTPStatus: 201, NewState: app.StateDelivered})
+	_ = s.RecordAttempt(ctx, "porta:hf:soft:0:3", app.Attempt{At: now, HTTPStatus: 201, NewState: app.StateDelivered})
+	// avaya ...:2 stays new: never pending until delivered.
+
+	got, err := s.PendingRead(ctx, "avaya:hf:200:", 10)
+	if err != nil {
+		t.Fatalf("PendingRead: %v", err)
+	}
+	if len(got) != 1 || got[0].ExternalID != "avaya:hf:200:1:1" {
+		t.Fatalf("pending = %+v, want only the delivered avaya row", got)
+	}
+	if err := s.SetMarkedRead(ctx, []string{"avaya:hf:200:1:1"}, now); err != nil {
+		t.Fatalf("SetMarkedRead: %v", err)
+	}
+	if got, _ := s.PendingRead(ctx, "avaya:hf:200:", 10); len(got) != 0 {
+		t.Errorf("still pending after SetMarkedRead: %+v", got)
+	}
+	if got, _ := s.PendingRead(ctx, "porta:hf:soft:", 10); len(got) != 1 {
+		t.Errorf("porta pending = %d, want 1 (prefixes are separate)", len(got))
+	}
+}
+
+func TestMigrateAddsMarkedReadToExistingOutbox(t *testing.T) {
+	dir := t.TempDir()
+	// An outbox created by v1.1 (no marked_read_at column) with one row.
+	old, err := sql.Open("sqlite", filepath.Join(dir, "outbox.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO messages (external_id, mailbox, uidvalidity, uid, received_at, state, first_seen_at, updated_at, delivered_at)
+		VALUES ('avaya:hf:200:1:9','200',1,9,'2026-11-30T10:00:00Z','delivered','2026-11-30T10:00:00Z','2026-11-30T10:00:00Z','2026-11-30T10:00:01Z')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = old.Close()
+
+	s, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("Open on a v1.1 outbox: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	got, err := s.PendingRead(context.Background(), "avaya:hf:200:", 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("pending = %v err = %v, want the existing delivered row", got, err)
+	}
+	// Opening again must not try to add the column twice.
+	_ = s.Close()
+	s2, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	_ = s2.Close()
 }

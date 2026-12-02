@@ -54,7 +54,9 @@ duplicate. Lustigman confirmed a repeated id "probably overwrites the existing
 record"; vm-relay never re-sends a delivered voicemail on its own — only the UI
 Resend button does.
 
-## Not yet implemented
+## Marking delivered voicemails read
 
-A future endpoint listing which voicemails Lustigman's app has handled would let
-vm-relay mark them heard in Avaya. Out of scope for v1 (read-only on Avaya).
+With `MARK_READ_AFTER_DELIVERY=true`, vm-relay marks a voicemail read in its
+mailbox (Avaya and PortaSwitch) once this API has accepted it (2xx or 409), so
+mailbox housekeeping can delete it. Lustigman's own "handled" state is not
+consulted; acceptance by the API is the trigger.
