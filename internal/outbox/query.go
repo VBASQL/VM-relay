@@ -16,7 +16,31 @@ type Filter struct {
 	From   time.Time // received_at >= From, if set
 	To     time.Time // received_at <= To, if set
 	Number string    // substring match on caller_number, if set
-	Limit  int       // 0 means a default cap
+	// Search matches a caller number or external_id substring, or an exact UID
+	// (all digits). One box in the UI, so an operator can paste whatever they
+	// have: "558810", "avaya:hf-main:200:1:558810", "porta:" or a phone number.
+	Search string
+	Limit  int // 0 means DefaultListLimit
+}
+
+// DefaultListLimit is how many rows the Messages page shows at most.
+const DefaultListLimit = 500
+
+// likeEscape makes s a literal LIKE pattern fragment (escape char \).
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // List returns messages matching the filter, newest received first.
@@ -36,12 +60,22 @@ func (s *Store) List(ctx context.Context, f Filter) ([]app.Voicemail, error) {
 		args = append(args, fmtTime(f.To))
 	}
 	if f.Number != "" {
-		where = append(where, "caller_number LIKE ?")
-		args = append(args, "%"+f.Number+"%")
+		where = append(where, `caller_number LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+likeEscape(f.Number)+"%")
+	}
+	if f.Search != "" {
+		pat := "%" + likeEscape(f.Search) + "%"
+		cond := `(caller_number LIKE ? ESCAPE '\' OR external_id LIKE ? ESCAPE '\'`
+		args = append(args, pat, pat)
+		if allDigits(f.Search) {
+			cond += ` OR uid=?`
+			args = append(args, f.Search)
+		}
+		where = append(where, cond+")")
 	}
 	limit := f.Limit
-	if limit <= 0 || limit > 2000 {
-		limit = 500
+	if limit <= 0 || limit > 2001 {
+		limit = DefaultListLimit
 	}
 	q := `SELECT ` + messageColumns + ` FROM messages`
 	if len(where) > 0 {

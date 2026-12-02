@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/vbasql/vm-relay/internal/app"
@@ -23,6 +24,20 @@ var funcMap = template.FuncMap{
 	"humanBytes": humanBytes,
 	"stateClass": stateClass,
 	"pct":        pct,
+	"source":     sourceName,
+}
+
+// sourceName names where a message came from, from its external_id prefix.
+func sourceName(externalID string) string {
+	kind, _, _ := strings.Cut(externalID, ":")
+	switch app.SourceKind(kind) {
+	case app.SourceAvaya:
+		return "Avaya"
+	case app.SourcePorta:
+		return "Softswitch"
+	default:
+		return kind
+	}
 }
 
 // pageBase carries the fields every page's layout needs.

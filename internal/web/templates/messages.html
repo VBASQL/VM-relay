@@ -9,16 +9,22 @@
       {{range .States}}<option value="{{.}}" {{if eq (printf "%s" .) $cur}}selected{{end}}>{{.}}</option>{{end}}
     </select>
   </label>
-  <label>Number<input type="text" name="number" value="{{.Number}}" placeholder="search by number"></label>
+  <label>Search<input type="text" name="q" value="{{.Search}}" placeholder="UID, ID or number" size="28"></label>
+  {{if .Number}}<input type="hidden" name="number" value="{{.Number}}">{{end}}
   <button type="submit">Filter</button>
+  {{if or .Search .Number .State}}<a href="/messages">Clear</a>{{end}}
 </form>
 
+{{if .Truncated}}<p class="notice">Showing the newest {{.Limit}} matches only. Narrow it with State or Search (a UID such as 558810, an ID, or a number) to find older messages.</p>{{end}}
+
 <table class="list">
-  <thead><tr><th>Received</th><th>Caller</th><th>Number</th><th>Mailbox</th><th>Dur</th><th>State</th><th>Sent</th><th>Att</th><th>Last error</th></tr></thead>
+  <thead><tr><th>Received</th><th>Source</th><th>UID</th><th>Caller</th><th>Number</th><th>Mailbox</th><th>Dur</th><th>State</th><th>Sent</th><th>Att</th><th>Last error</th></tr></thead>
   <tbody>
   {{range .Messages}}
     <tr>
       <td><a href="/messages/{{.ExternalID}}">{{fmtTime .ReceivedAt}}</a></td>
+      <td>{{source .ExternalID}}</td>
+      <td><a href="/messages/{{.ExternalID}}" title="{{.ExternalID}}">{{.UID}}</a></td>
       <td>{{if .CallerName}}{{.CallerName}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td>{{if .CallerNumber}}{{.CallerNumber}}{{else}}<span class="muted">withheld</span>{{end}}</td>
       <td>{{.Mailbox}}</td>
@@ -29,7 +35,7 @@
       <td class="err-cell">{{if .LastError}}{{.LastError}}{{end}}</td>
     </tr>
   {{else}}
-    <tr><td colspan="9" class="muted">No messages.</td></tr>
+    <tr><td colspan="11" class="muted">No messages match.</td></tr>
   {{end}}
   </tbody>
 </table>
