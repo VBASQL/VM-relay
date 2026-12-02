@@ -257,6 +257,25 @@ func (s *Source) restoreUnheard(ctx context.Context, uid uint32) {
 	s.log.Info("porta: download marked the voicemail heard; set back to unheard", "uid", uid)
 }
 
+// MarkRead marks delivered voicemails read (Account/set_mailbox_messages_flag,
+// set_flag Seen), so the switch's housekeeping can clear them. validity is
+// always 0 for PortaSwitch, which has no UIDVALIDITY; anything else means the
+// rows are not this source's and nothing is marked.
+func (s *Source) MarkRead(ctx context.Context, validity uint32, uids []uint32) error {
+	const op = "porta.MarkRead"
+	if len(uids) == 0 {
+		return nil
+	}
+	if validity != 0 {
+		return apperr.New(apperr.Integrity, op, fmt.Errorf("UIDVALIDITY %d given; PortaSwitch has none", validity))
+	}
+	params := map[string]any{"action": "set_flag", "flag": "Seen", "message_uids": uids}
+	if err := s.c.call(ctx, methodSetFlag, params, nil); err != nil {
+		return apperr.Wrap(fmt.Sprintf("%s: %d message(s)", op, len(uids)), err)
+	}
+	return nil
+}
+
 // Close ends the API session, best effort.
 func (s *Source) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

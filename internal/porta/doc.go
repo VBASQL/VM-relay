@@ -14,12 +14,15 @@
 // https://docs.portaone.com/API/mr127/AccountInterface/ (machine-readable spec:
 // https://docs.portaone.com/API/mr127/AccountInterface.json).
 //
-// Read-only, as with Avaya: a heard message turns the phone's message-waiting
-// light off. Nothing here deletes or moves a message. The docs do not say
-// whether downloading an attachment sets \Seen, so after each download of an
-// unheard message the source re-reads its flags and, if the server marked it
-// heard, sets it back with Account/set_mailbox_messages_flag (remove_flag Seen).
-// That is the only write this package ever makes.
+// Reading never changes anything, as with Avaya: a heard message turns the
+// phone's message-waiting light off. The docs do not say whether downloading an
+// attachment sets \Seen, so where the server reports flags the source re-reads
+// them after each download and, if the download marked the message heard, sets
+// it back (Account/set_mailbox_messages_flag, remove_flag Seen).
+//
+// The only other write is MarkRead (set_flag Seen), used only with
+// MARK_READ_AFTER_DELIVERY=true and only for messages the API has accepted.
+// Nothing here deletes or moves a message.
 //
 // Message ids: message_uid is the mailbox's IMAP UID behind the PortaSIP media
 // server; the API exposes no UIDVALIDITY, so the snapshot reports 0.

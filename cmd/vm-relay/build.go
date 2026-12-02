@@ -151,6 +151,7 @@ func settingsFrom(cfg *config.Config) app.Settings {
 		HistoryKeep:      cfg.HistoryKeepDays,
 		DiskMinFreeBytes: cfg.DiskMinFreeGB * 1024 * 1024 * 1024,
 		AlertNoSuccess:   cfg.AlertNoSuccess,
+		MarkRead:         cfg.MarkRead,
 	}
 }
 

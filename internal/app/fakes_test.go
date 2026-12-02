@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/vbasql/vm-relay/internal/apperr"
 )
 
 // fakeClock is a controllable clock.
@@ -31,6 +35,20 @@ type fakeSource struct {
 	messages map[uint32]RawMessage
 	snapErr  error
 	fetchErr error
+
+	markErr error
+	marked  []uint32 // every UID MarkRead was asked to mark, in order
+}
+
+func (f *fakeSource) MarkRead(_ context.Context, validity uint32, uids []uint32) error {
+	if f.markErr != nil {
+		return f.markErr
+	}
+	if validity != f.snap.UIDValidity {
+		return apperr.New(apperr.Integrity, "fake.MarkRead", errors.New("uidvalidity changed"))
+	}
+	f.marked = append(f.marked, uids...)
+	return nil
 }
 
 func (f *fakeSource) Snapshot(context.Context) (Snapshot, error) {
@@ -153,10 +171,13 @@ type fakeOutbox struct {
 	msgs     map[string]*Voicemail
 	attempts map[string][]Attempt
 	meta     map[string]string
+
+	markedRead map[string]bool
 }
 
 func newFakeOutbox() *fakeOutbox {
-	return &fakeOutbox{msgs: map[string]*Voicemail{}, attempts: map[string][]Attempt{}, meta: map[string]string{}}
+	return &fakeOutbox{msgs: map[string]*Voicemail{}, attempts: map[string][]Attempt{}, meta: map[string]string{},
+		markedRead: map[string]bool{}}
 }
 
 func (o *fakeOutbox) Known(_ context.Context, mailbox string, validity, uid uint32) (bool, error) {
@@ -279,7 +300,60 @@ func (o *fakeOutbox) DeliveryInfo(_ context.Context, ids []string) (map[string]D
 	return out, nil
 }
 
-func (o *fakeOutbox) PurgeHistory(context.Context, time.Time) (int, error) { return 0, nil }
+func (o *fakeOutbox) PurgeCandidates(_ context.Context, before time.Time, limit int) ([]string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var ids []string
+	for id, v := range o.msgs {
+		finished := v.State == StateDelivered || v.State == StateFailed || v.State == StateSkipped
+		if finished && !v.UpdatedAt.IsZero() && v.UpdatedAt.Before(before) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if limit > 0 && len(ids) > limit {
+		ids = ids[:limit]
+	}
+	return ids, nil
+}
+
+func (o *fakeOutbox) DeleteHistory(_ context.Context, ids []string) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		if v, ok := o.msgs[id]; ok && v.State != StateNew && v.State != StateRetrying {
+			delete(o.msgs, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (o *fakeOutbox) PendingRead(_ context.Context, prefix string, limit int) ([]Voicemail, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out []Voicemail
+	for id, v := range o.msgs {
+		if v.State == StateDelivered && !o.markedRead[id] && strings.HasPrefix(id, prefix) {
+			out = append(out, *v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ExternalID < out[j].ExternalID })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (o *fakeOutbox) SetMarkedRead(_ context.Context, ids []string, _ time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, id := range ids {
+		o.markedRead[id] = true
+	}
+	return nil
+}
 
 func (o *fakeOutbox) Meta(_ context.Context, key string) (string, bool, error) {
 	o.mu.Lock()

@@ -100,7 +100,41 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("outbox.migrate: %w", err)
 	}
+	// Columns added after the first release. Each is added once, in place, so an
+	// existing outbox keeps all its rows (v1.2: marked_read_at).
+	for _, c := range []struct{ name, ddl string }{
+		{"marked_read_at", `ALTER TABLE messages ADD COLUMN marked_read_at TEXT NOT NULL DEFAULT ''`},
+	} {
+		has, err := s.hasColumn("messages", c.name)
+		if err != nil {
+			return fmt.Errorf("outbox.migrate: %w", err)
+		}
+		if !has {
+			if _, err := s.db.Exec(c.ddl); err != nil {
+				return fmt.Errorf("outbox.migrate: add %s: %w", c.name, err)
+			}
+		}
+	}
 	return nil
+}
+
+// hasColumn reports whether table has a column called name.
+func (s *Store) hasColumn(table, name string) (bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, fmt.Errorf("table info %s: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var col string
+		if err := rows.Scan(&col); err != nil {
+			return false, fmt.Errorf("table info %s: %w", table, err)
+		}
+		if col == name {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // timeLayout is the stored time format: RFC3339 in UTC.

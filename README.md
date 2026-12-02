@@ -5,7 +5,7 @@ Relays voicemails from **Avaya IP Office Voicemail Pro** to **Lustigman's voicem
 vm-relay runs as a Windows service on a PC inside the office network. Every 30 seconds it reads new voicemails from Voicemail Pro over IMAP (read-only), keeps a local record and audio copy of each one, and uploads it to Lustigman's API. A local web page shows every voicemail, its delivery status, retries and errors, and can play the audio.
 
 - One `.exe`, no runtime to install
-- Never changes anything in Avaya: messages stay "new" on the phones
+- Reading never changes anything in Avaya. Optionally (`MARK_READ_AFTER_DELIVERY=true`) a voicemail is marked read once the API has accepted it, so mailbox housekeeping can delete it; nothing is ever deleted by vm-relay
 - Each voicemail delivered once, with automatic retries
 - Every step logged; each failure reported as one error with its full cause
 - All settings in one `.env` file; the same `.exe` works for any site or mailbox
@@ -31,7 +31,8 @@ Each cycle:
 2. Checks the mailbox's UIDVALIDITY. If it changed (the mailbox was rebuilt), sending pauses and an alert is raised instead of re-sending everything.
 3. Downloads each new message with `BODY.PEEK`, which doesn't mark it read. It then parses the caller, time and duration, saves the WAV locally, and records the message in the outbox.
 4. Uploads due messages one at a time, at most `MAX_SENDS_PER_MINUTE`, as `multipart/form-data` with the audio as 16-bit PCM WAV. µ-law and A-law recordings are converted first.
-5. Cleans up old local audio copies.
+5. If `MARK_READ_AFTER_DELIVERY=true`: marks the voicemails the API accepted as **read** in their mailbox (up to 200 per mailbox per cycle). Only delivered ones; never skipped, failed or undelivered ones.
+6. Cleans up old local audio copies, and history of voicemails that have **left** their mailbox (see `HISTORY_KEEP_DAYS`).
 
 Only connections from the PC outward are used: PC → Avaya and PC → API. Nothing on the LAN is exposed to the internet.
 
@@ -60,7 +61,7 @@ Each source is handled on its own: if PortaSwitch is down or refuses the login, 
 
 Caller numbers from PortaSwitch get the leading `1` when they are 10-digit North American numbers (Telinta sends `2633826458` where Avaya sends `12633826458`), so the same caller looks the same from both sources. Telinta gives no caller name for voicemail ("Caller #<number>"), so `caller_name` is left out.
 
-It stays read-only like Avaya, with one exception. The PortaOne docs don't say whether downloading marks a message heard. So after downloading an unheard message, vm-relay re-reads its flags. If the download marked it heard, vm-relay sets it back to unheard, so the phone's message light stays on, and logs that it did. It never deletes or moves anything.
+Reading changes nothing, as with Avaya (with `MARK_READ_AFTER_DELIVERY=true`, delivered voicemails are marked read here too), with one exception. The PortaOne docs don't say whether downloading marks a message heard. So after downloading an unheard message, vm-relay re-reads its flags. If the download marked it heard, vm-relay sets it back to unheard, so the phone's message light stays on, and logs that it did. It never deletes or moves anything.
 
 API reference: [PortaBilling Account Interface (MR127)](https://docs.portaone.com/API/mr127/AccountInterface/).
 
@@ -159,10 +160,11 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `CUTOVER` | `new-only` | `new-only`, `all`, or `since:YYYY-MM-DD` |
 | `RETRY_GIVE_UP_HOURS` | `24` | Stop retrying after this long |
 | `SEND_ENABLED` | `false` | `false` is a dry run: find and save, never upload |
+| `MARK_READ_AFTER_DELIVERY` | `false` | `true`: once the API accepts a voicemail, mark it **read** in its mailbox (Avaya and PortaSwitch), so mailbox housekeeping, which deletes only read messages, can clear it. The phone's message-waiting light then goes off for delivered voicemails. Skipped, failed and undelivered voicemails are never marked |
 | `DATA_DIR` | `C:\ProgramData\vm-relay\data` | Outbox database and audio copies |
 | `AUDIO_KEEP_DAYS` | `7` | Delete audio copies of delivered voicemails after this many days |
 | `AUDIO_MAX_MB` | `1024` | Size cap for audio copies; the oldest delivered copies are deleted first |
-| `HISTORY_KEEP_DAYS` | `90` | Keep message history (without audio) this long |
+| `HISTORY_KEEP_DAYS` | `90` | Keep message history (without audio) at least this long. A record is only removed once its voicemail is also gone from the mailbox, because the record is what stops vm-relay from sending that voicemail again. Records of a mailbox that is no longer configured are kept |
 | `DISK_MIN_FREE_GB` | `5` | Warn when free disk space drops below this |
 | `UI_LISTEN` | `127.0.0.1:8765` | UI address. `0.0.0.0:8765` allows access from the LAN |
 | `UI_PASSWORD` | *(empty)* | Password for the UI |
@@ -274,7 +276,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 ## Security
 
 - TLS is verified on both connections and can't be disabled.
-- Avaya is opened read-only; vm-relay never marks, moves or deletes messages.
+- Avaya is read with EXAMINE and BODY.PEEK, so reading never marks anything. The only change vm-relay can make is `MARK_READ_AFTER_DELIVERY=true`: `\Seen` on voicemails the API accepted, after re-checking UIDVALIDITY. It never moves or deletes messages.
 - HTTP redirects are never followed, so the token can't be sent to another host.
 - `.env` is readable only by Administrators and the service.
 - The UI listens on `127.0.0.1` by default and requires a password.
@@ -300,7 +302,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -o dist/vm-relay.exe ./cmd/vm-relay
 cmd/vm-relay/        entry point: builds and wires every component
 internal/app/        the cycle (business rules, behind interfaces)
 internal/config/     .env loading and validation
-internal/avaya/      IMAP read-only client, header parsing
+internal/avaya/      IMAP client (read; optional mark-read after delivery), header parsing
 internal/porta/      PortaSwitch (Telinta) voicemail over the PortaBilling API
 internal/callerid/   caller name/number from a voicemail's From header
 internal/audio/      WAV parsing, µ-law/A-law → PCM

@@ -244,3 +244,20 @@ func TestRedactedMasksPortaSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkReadAfterDelivery(t *testing.T) {
+	cfg, err := Load(writeEnv(t, "IMAP_PASSWORD=x\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MarkRead {
+		t.Error("MARK_READ_AFTER_DELIVERY must default to false")
+	}
+	cfg, err = Load(writeEnv(t, "IMAP_PASSWORD=x\nMARK_READ_AFTER_DELIVERY=true\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.MarkRead {
+		t.Error("MARK_READ_AFTER_DELIVERY=true not read")
+	}
+}

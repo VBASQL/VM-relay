@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap"
 	"github.com/emersion/go-imap/backend/memory"
 	"github.com/emersion/go-imap/client"
 	imapserver "github.com/emersion/go-imap/server"
 
+	"github.com/vbasql/vm-relay/internal/apperr"
 	"github.com/vbasql/vm-relay/internal/config"
 )
 
@@ -122,6 +124,125 @@ func TestIMAPSourceIsReadOnly(t *testing.T) {
 	for _, forbidden := range []string{" STORE ", "EXPUNGE", " COPY ", "APPEND", " DELETE ", " MOVE "} {
 		if strings.Contains(commands, forbidden) {
 			t.Errorf("client issued a mutating command %q:\n%s", strings.TrimSpace(forbidden), commands)
+		}
+	}
+}
+
+// seenFlags reports, per UID, whether a plain client sees \Seen.
+func seenFlags(t *testing.T, addr string) map[uint32]bool {
+	t.Helper()
+	c, err := client.Dial(addr)
+	if err != nil {
+		t.Fatalf("check dial: %v", err)
+	}
+	defer func() { _ = c.Logout() }()
+	if err := c.Login("username", "password"); err != nil {
+		t.Fatalf("check login: %v", err)
+	}
+	if _, err := c.Select("INBOX", true); err != nil {
+		t.Fatalf("check examine: %v", err)
+	}
+	seq := new(imap.SeqSet)
+	seq.AddRange(1, 0)
+	ch := make(chan *imap.Message, 16)
+	done := make(chan error, 1)
+	go func() { done <- c.UidFetch(seq, []imap.FetchItem{imap.FetchUid, imap.FetchFlags}, ch) }()
+	out := map[uint32]bool{}
+	for m := range ch {
+		for _, f := range m.Flags {
+			if f == imap.SeenFlag {
+				out[m.Uid] = true
+			}
+		}
+		if _, ok := out[m.Uid]; !ok {
+			out[m.Uid] = false
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("check fetch: %v", err)
+	}
+	return out
+}
+
+func TestMarkReadSetsSeenOnlyOnGivenUIDs(t *testing.T) {
+	addr, stop := startServer(t)
+	defer stop()
+
+	seed, err := client.Dial(addr)
+	if err != nil {
+		t.Fatalf("seed dial: %v", err)
+	}
+	if err := seed.Login("username", "password"); err != nil {
+		t.Fatalf("seed login: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		raw := buildMessage("Caller (8455350244)", "Voicemail", "Fri, 27 Nov 2026 10:15:00 -0500")
+		if err := seed.Append("INBOX", nil, time.Now(), bytes.NewBuffer(raw)); err != nil {
+			t.Fatalf("seed append: %v", err)
+		}
+	}
+	_ = seed.Logout()
+
+	var mu sync.Mutex
+	rec := &bytes.Buffer{}
+	dialer := func(_ string, _ *tls.Config) (*client.Client, error) {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		return client.New(&recordConn{Conn: conn, mu: &mu, buf: rec})
+	}
+	src, err := NewIMAPSource(
+		config.IMAP{Host: "127.0.0.1", Port: 143, User: "username", Password: "password", Timeout: 5 * time.Second},
+		testLogger(), WithDialer(dialer), WithTLSConfig(&tls.Config{}),
+	)
+	if err != nil {
+		t.Fatalf("NewIMAPSource: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	ctx := context.Background()
+	snap, err := src.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	last := snap.UIDs[len(snap.UIDs)-1]
+	before := seenFlags(t, addr)
+
+	// A wrong UIDVALIDITY (mailbox rebuilt) must mark nothing.
+	if err := src.MarkRead(ctx, snap.UIDValidity+1, []uint32{last}); !apperr.Is(err, apperr.Integrity) {
+		t.Fatalf("MarkRead with stale UIDVALIDITY: err = %v, want Integrity", err)
+	}
+	if seenFlags(t, addr)[last] {
+		t.Fatal("a stale UIDVALIDITY must not mark anything")
+	}
+
+	if err := src.MarkRead(ctx, snap.UIDValidity, []uint32{last}); err != nil {
+		t.Fatalf("MarkRead: %v", err)
+	}
+	after := seenFlags(t, addr)
+	if !after[last] {
+		t.Errorf("uid %d not marked read", last)
+	}
+	for uid, was := range before {
+		if uid != last && after[uid] != was {
+			t.Errorf("uid %d changed (%v -> %v); only %d should be marked", uid, was, after[uid], last)
+		}
+	}
+
+	// Fetch still works afterwards (re-EXAMINEs) and the client never deletes.
+	if _, err := src.Fetch(ctx, last); err != nil {
+		t.Fatalf("Fetch after MarkRead: %v", err)
+	}
+	mu.Lock()
+	commands := strings.ToUpper(rec.String())
+	mu.Unlock()
+	if !strings.Contains(commands, `+FLAGS.SILENT (\SEEN)`) {
+		t.Errorf("expected UID STORE +FLAGS.SILENT (\\Seen), got:\n%s", commands)
+	}
+	for _, forbidden := range []string{"EXPUNGE", " COPY ", "APPEND", " DELETE ", " MOVE ", "-FLAGS", " FLAGS ("} {
+		if strings.Contains(commands, forbidden) {
+			t.Errorf("client issued %q:\n%s", strings.TrimSpace(forbidden), commands)
 		}
 	}
 }

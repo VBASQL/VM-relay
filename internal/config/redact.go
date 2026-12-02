@@ -47,6 +47,7 @@ func (c *Config) Redacted() []Setting {
 		{Key: "CUTOVER", Value: cutover},
 		{Key: "RETRY_GIVE_UP_HOURS", Value: fmt.Sprint(int(c.RetryGiveUp.Hours()))},
 		{Key: "SEND_ENABLED", Value: fmt.Sprint(c.SendEnabled)},
+		{Key: "MARK_READ_AFTER_DELIVERY", Value: fmt.Sprint(c.MarkRead)},
 		{Key: "DATA_DIR", Value: c.DataDir},
 		{Key: "AUDIO_KEEP_DAYS", Value: fmt.Sprint(int(c.AudioKeepDays.Hours() / 24))},
 		{Key: "AUDIO_MAX_MB", Value: fmt.Sprint(c.AudioMaxBytes / 1024 / 1024)},

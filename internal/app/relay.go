@@ -28,6 +28,8 @@ type Relay struct {
 
 	throttle     *throttle
 	unreadable   *unreadable
+	markBackoff  map[string]time.Time // source idPrefix -> no marking before this
+	present      *presence            // mailboxes as of the latest cycle; nil before one
 	sleep        func(ctx context.Context, d time.Duration) error
 	lastCleanup  time.Time
 	serviceStart time.Time
@@ -42,6 +44,7 @@ func NewRelay(sources []Source, box Outbox, up Uploader, audio AudioStore, disk 
 		alerts: alerts, log: log, cfg: cfg, dataDir: dataDir,
 		throttle:     newThrottle(cfg.MaxSendsPerMin),
 		unreadable:   newUnreadable(),
+		markBackoff:  map[string]time.Time{},
 		sleep:        sleepCtx,
 		serviceStart: clock.Now(),
 	}
@@ -75,6 +78,12 @@ type polled struct {
 	snap     Snapshot
 	firstRun bool
 	changed  bool // UIDVALIDITY differs from the stored baseline
+}
+
+// idPrefix is the external_id prefix shared by every message of a source,
+// whatever its UIDVALIDITY: "<kind>:<site>:<label>:".
+func (r *Relay) idPrefix(src Source) string {
+	return fmt.Sprintf("%s:%s:%s:", src.Kind, r.cfg.SiteName, src.Label)
 }
 
 // RunCycle runs one full cycle. Every source is polled in turn; one that cannot
@@ -131,7 +140,15 @@ func (r *Relay) RunCycle(ctx context.Context, cycle int64) (err error) {
 	} else {
 		log.Debug("sending disabled (dry run or paused)")
 	}
+	if r.cfg.MarkRead {
+		for _, p := range ready {
+			r.markRead(ctx, p)
+		}
+	}
 
+	// What is in each mailbox right now, so cleanup only forgets messages that
+	// have left their mailbox (see Cleanup).
+	r.present = presenceOf(r, ready)
 	r.maybeCleanup(ctx, log)
 	r.refreshAlerts(ctx, log)
 

@@ -5,16 +5,23 @@ import (
 	"time"
 )
 
-// MailSource lists and fetches voicemails without changing them.
+// MailSource lists and fetches voicemails without changing them, and, only when
+// MARK_READ_AFTER_DELIVERY is on, marks delivered ones read.
 //
-// Why read-only: Voicemail Pro treats "read" as "heard" and turns off the
-// phone's message-waiting light. Every fetch uses BODY.PEEK.
-// Ref: RFC 3501 §6.4.5 (BODY.PEEK), §2.3.1.1 (UIDVALIDITY).
+// Why fetching never changes anything: Voicemail Pro treats "read" as "heard"
+// and turns off the phone's message-waiting light, so a message is marked read
+// only after the API has accepted it, never as a side effect of reading it.
+// Every fetch uses BODY.PEEK.
+// Ref: RFC 3501 §6.4.5 (BODY.PEEK), §6.4.6 (STORE), §2.3.1.1 (UIDVALIDITY).
 type MailSource interface {
 	// Snapshot opens the mailbox read-only and returns its UIDVALIDITY and all UIDs.
 	Snapshot(ctx context.Context) (Snapshot, error)
 	// Fetch downloads one message by UID with BODY.PEEK and parses it.
 	Fetch(ctx context.Context, uid uint32) (RawMessage, error)
+	// MarkRead marks the given messages read (\Seen). It must refuse, with an
+	// Integrity error, if the mailbox's UIDVALIDITY is no longer validity, so a
+	// rebuilt mailbox never has the wrong messages marked.
+	MarkRead(ctx context.Context, validity uint32, uids []uint32) error
 }
 
 // Outbox is the durable record of every voicemail seen and its delivery state.
@@ -44,9 +51,18 @@ type Outbox interface {
 	CountState(ctx context.Context, state State) (int, error)
 	// DeliveryInfo returns state and delivered time for the given ids, for cleanup.
 	DeliveryInfo(ctx context.Context, ids []string) (map[string]DeliveryInfo, error)
-	// PurgeHistory removes delivered/failed/skipped rows older than before and
-	// returns how many were removed. Undelivered rows are never purged.
-	PurgeHistory(ctx context.Context, before time.Time) (int, error)
+	// PurgeCandidates returns up to limit delivered/failed/skipped rows not
+	// updated since before. Undelivered rows are never candidates. The relay
+	// purges only those whose message has left its mailbox (see Cleanup).
+	PurgeCandidates(ctx context.Context, before time.Time, limit int) ([]string, error)
+	// DeleteHistory removes the given rows and their attempts, returning how many.
+	DeleteHistory(ctx context.Context, ids []string) (int, error)
+	// PendingRead returns up to limit delivered rows of one source (by
+	// external_id prefix "<kind>:<site>:<label>:") not yet marked read.
+	PendingRead(ctx context.Context, idPrefix string, limit int) ([]Voicemail, error)
+	// SetMarkedRead records that these rows need no marking any more (marked
+	// read, or no longer in the mailbox).
+	SetMarkedRead(ctx context.Context, ids []string, at time.Time) error
 	// Meta reads a stored key (e.g. the UIDVALIDITY baseline, the pause flag).
 	Meta(ctx context.Context, key string) (string, bool, error)
 	// SetMeta writes a stored key.
