@@ -133,15 +133,23 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 type messagesData struct {
 	pageBase
-	Messages []app.Voicemail
-	State    string
-	Number   string
-	States   []app.State
+	Messages  []app.Voicemail
+	State     string
+	Number    string // kept for links from older versions (?number=)
+	Search    string
+	States    []app.State
+	Truncated bool // more rows matched than are shown
+	Limit     int
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := outbox.Filter{Number: strings.TrimSpace(q.Get("number"))}
+	f := outbox.Filter{
+		Number: strings.TrimSpace(q.Get("number")),
+		Search: strings.TrimSpace(q.Get("q")),
+		// One more than shown, to tell the operator when the list is cut off.
+		Limit: outbox.DefaultListLimit + 1,
+	}
 	if st := app.State(q.Get("state")); st.Valid() {
 		f.State = st
 	}
@@ -150,10 +158,15 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "list messages", err)
 		return
 	}
+	truncated := len(msgs) > outbox.DefaultListLimit
+	if truncated {
+		msgs = msgs[:outbox.DefaultListLimit]
+	}
 	s.render(w, "messages.html", messagesData{
 		pageBase: s.base("Messages", "messages", s.paused()),
-		Messages: msgs, State: q.Get("state"), Number: f.Number,
-		States: []app.State{app.StateNew, app.StateDelivered, app.StateRetrying, app.StateFailed, app.StateSkipped},
+		Messages: msgs, State: q.Get("state"), Number: f.Number, Search: f.Search,
+		States:    []app.State{app.StateNew, app.StateDelivered, app.StateRetrying, app.StateFailed, app.StateSkipped},
+		Truncated: truncated, Limit: outbox.DefaultListLimit,
 	})
 }
 

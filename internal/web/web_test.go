@@ -164,7 +164,7 @@ func TestAllPagesRender(t *testing.T) {
 	_ = r.Body.Close()
 
 	// Each template must execute without error against empty data.
-	for _, path := range []string{"/", "/messages", "/messages?state=failed&number=555", "/logs", "/logs?level=ERROR", "/settings", "/api/status"} {
+	for _, path := range []string{"/", "/messages", "/messages?state=failed&number=555", "/messages?q=558810", "/logs", "/logs?level=ERROR", "/settings", "/api/status"} {
 		resp, err := client.Get(ts.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -205,5 +205,105 @@ func TestControlActionsRequireLoginButWorkAfter(t *testing.T) {
 	_ = r.Body.Close()
 	if !trig.fired {
 		t.Error("run-now did not trigger a cycle")
+	}
+}
+
+// newServerWithRows serves a real outbox holding n Avaya rows (UIDs 1..n, newest
+// last) plus one PortaSwitch row, logged in.
+func newServerWithRows(t *testing.T, n int) (*httptest.Server, *http.Client) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), ".env")
+	_ = os.WriteFile(p, []byte("UI_PASSWORD=sekret\nIMAP_PASSWORD=x\nAPI_TOKEN=y\n"), 0o600)
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	box, err := outbox.Open(t.TempDir(), log)
+	if err != nil {
+		t.Fatalf("outbox: %v", err)
+	}
+	t.Cleanup(func() { _ = box.Close() })
+	ctx := context.Background()
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	add := func(id, mailbox, number string, uid uint32, at time.Time) {
+		v := app.Voicemail{ExternalID: id, Mailbox: mailbox, UIDValidity: 1, UID: uid, ReceivedAt: at,
+			CallerNumber: number, State: app.StateSkipped, FirstSeenAt: at, UpdatedAt: at}
+		if err := box.Add(ctx, v); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+	for i := 1; i <= n; i++ {
+		add(app.ExternalID(app.SourceAvaya, "hf-main", "200", 1, uint32(558000+i)), "200", "12125550100",
+			uint32(558000+i), base.Add(time.Duration(i)*time.Minute))
+	}
+	add(app.ExternalID(app.SourcePorta, "hf-main", "softswitch-managed", 0, 63317199), "softswitch-managed",
+		"12633826458", 63317199, base.Add(-time.Hour))
+
+	s := New(cfg, box, fakeAudio{}, fakeDisk{}, &fakeControl{}, &fakeTrigger{}, app.NewAlertSet(app.SystemClock{}, nil),
+		logx.NewRing(10, slog.LevelDebug), nil, log)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	r, _ := client.PostForm(ts.URL+"/login", url.Values{"password": {"sekret"}})
+	_ = r.Body.Close()
+	return ts, client
+}
+
+func getBody(t *testing.T, c *http.Client, u string) string {
+	t.Helper()
+	resp, err := c.Get(u)
+	if err != nil {
+		t.Fatalf("GET %s: %v", u, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d", u, resp.StatusCode)
+	}
+	return string(b)
+}
+
+func TestMessagesShowsSourceUIDAndCutOffNotice(t *testing.T) {
+	ts, c := newServerWithRows(t, 505)
+	body := getBody(t, c, ts.URL+"/messages")
+	if !strings.Contains(body, "<th>UID</th>") || !strings.Contains(body, "<th>Source</th>") {
+		t.Error("UID and Source columns missing")
+	}
+	if !strings.Contains(body, ">558505</a>") {
+		t.Error("newest UID not shown")
+	}
+	if !strings.Contains(body, "Showing the newest 500 matches only") {
+		t.Error("cut-off notice missing with 506 rows")
+	}
+	if strings.Contains(body, ">558001</a>") {
+		t.Error("the oldest row should be past the 500-row cut-off")
+	}
+}
+
+func TestMessagesSearchByUIDIDAndNumber(t *testing.T) {
+	ts, c := newServerWithRows(t, 505)
+	cases := map[string]struct{ want, notWant string }{
+		"558001":                     {">558001</a>", ">558002</a>"}, // exact UID, even past the cut-off
+		"avaya:hf-main:200:1:558002": {">558002</a>", ">558003</a>"},
+		"porta:":                     {">Softswitch<", ">Avaya<"},
+		"2633826458":                 {">63317199</a>", ">558001</a>"},
+	}
+	for q, tc := range cases {
+		body := getBody(t, c, ts.URL+"/messages?q="+url.QueryEscape(q))
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("q=%q: missing %q", q, tc.want)
+		}
+		if strings.Contains(body, tc.notWant) {
+			t.Errorf("q=%q: should not show %q", q, tc.notWant)
+		}
+		if strings.Contains(body, "Showing the newest") {
+			t.Errorf("q=%q: no cut-off notice expected for a narrow search", q)
+		}
+	}
+	// LIKE wildcards are literal: "%" matches nothing here.
+	if body := getBody(t, c, ts.URL+"/messages?q=%25"); !strings.Contains(body, "No messages match.") {
+		t.Error(`q="%" should match nothing`)
 	}
 }

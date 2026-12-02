@@ -182,7 +182,7 @@ Open `http://localhost:8765` on the PC and sign in with `UI_PASSWORD`.
 | Page | Shows | Actions |
 | --- | --- | --- |
 | Dashboard | Service status, last success, last Avaya login, counts by state, audio storage vs cap, free disk space, alerts | Pause or resume sending; run a cycle now |
-| Messages | Every voicemail: received time, caller, mailbox, duration, state, sent time, attempts, last error | Filter by state and date; search by number |
+| Messages | Every voicemail: received time, source (Avaya or Softswitch), UID, caller, mailbox, duration, state, sent time, attempts, last error. At most 500 rows, newest first; a notice says when more matched | Filter by state; one search box for a UID (e.g. `558810`), an ID (`avaya:hf-main:200:1:558810`, or just `porta:`) or a phone number |
 | Message details | Fields sent, raw Avaya headers, audio format, each attempt with its time, HTTP status, response and the full error chain | Play or download the audio; Resend; Mark skipped |
 | Logs | The last 1,000 log lines | Filter by level; download |
 | Settings | Current settings (secrets masked), version | Test the Avaya login; test the API |
