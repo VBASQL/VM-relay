@@ -229,6 +229,9 @@ func newServerWithRows(t *testing.T, n int) (*httptest.Server, *http.Client) {
 	add := func(id, mailbox, number string, uid uint32, at time.Time) {
 		v := app.Voicemail{ExternalID: id, Mailbox: mailbox, UIDValidity: 1, UID: uid, ReceivedAt: at,
 			CallerNumber: number, State: app.StateSkipped, FirstSeenAt: at, UpdatedAt: at}
+		if uid == 63317199 {
+			v.CallerName = "Montreal PQ"
+		}
 		if err := box.Add(ctx, v); err != nil {
 			t.Fatalf("add: %v", err)
 		}
@@ -274,7 +277,7 @@ func TestMessagesShowsSourceUIDAndCutOffNotice(t *testing.T) {
 	if !strings.Contains(body, ">558505</a>") {
 		t.Error("newest UID not shown")
 	}
-	if !strings.Contains(body, "Showing the newest 500 matches only") {
+	if !strings.Contains(body, "Showing the newest 500 matches") {
 		t.Error("cut-off notice missing with 506 rows")
 	}
 	if strings.Contains(body, ">558001</a>") {
@@ -305,5 +308,76 @@ func TestMessagesSearchByUIDIDAndNumber(t *testing.T) {
 	// LIKE wildcards are literal: "%" matches nothing here.
 	if body := getBody(t, c, ts.URL+"/messages?q=%25"); !strings.Contains(body, "No messages match.") {
 		t.Error(`q="%" should match nothing`)
+	}
+}
+
+func TestMessagesLoadMore(t *testing.T) {
+	ts, c := newServerWithRows(t, 1005) // 1006 rows
+	body := getBody(t, c, ts.URL+"/messages")
+	if !strings.Contains(body, "Load 500 more") || !strings.Contains(body, "show=1000") {
+		t.Fatal("Load more link missing")
+	}
+	body = getBody(t, c, ts.URL+"/messages?show=1000")
+	if strings.Count(body, `<td class="nowrap">`) != 1000 {
+		t.Errorf("rows with show=1000 = %d, want 1000", strings.Count(body, `<td class="nowrap">`))
+	}
+	if !strings.Contains(body, "show=1500") {
+		t.Error("second Load more should ask for 1500")
+	}
+	body = getBody(t, c, ts.URL+"/messages?show=1500")
+	if strings.Contains(body, "Load 500 more") || strings.Contains(body, "Showing the newest") {
+		t.Error("all 1006 rows shown: no Load more and no notice expected")
+	}
+	// The search is kept when loading more.
+	body = getBody(t, c, ts.URL+"/messages?q=1212555")
+	if !strings.Contains(body, "q=1212555") {
+		t.Error("Load more link should keep the search")
+	}
+}
+
+func TestMessagesNameSearchAndPhoneFormat(t *testing.T) {
+	ts, c := newServerWithRows(t, 3)
+	body := getBody(t, c, ts.URL+"/messages?q=montreal")
+	if !strings.Contains(body, ">63317199</a>") || strings.Contains(body, ">558001</a>") {
+		t.Error("name search (case-insensitive) should find only the Montreal caller")
+	}
+	// html/template writes "+" as "&#43;"; the browser shows "+1 (263) 382-6458".
+	if !strings.Contains(body, "&#43;1 (263) 382-6458") {
+		t.Error("number not shown as +1 (263) 382-6458")
+	}
+	// Searching the number as shown on screen finds it too.
+	body = getBody(t, c, ts.URL+"/messages?q="+url.QueryEscape("+1 (263) 382-6458"))
+	if !strings.Contains(body, ">63317199</a>") {
+		t.Error("formatted-number search failed")
+	}
+}
+
+func TestFormatPhone(t *testing.T) {
+	for in, want := range map[string]string{
+		"18457747771":   "+1 (845) 774-7771",
+		"8457747771":    "+1 (845) 774-7771",
+		"+18457747771":  "+1 (845) 774-7771",
+		"202":           "202",
+		"+442071234567": "+442071234567",
+		"0457747771":    "0457747771",
+		"":              "",
+	} {
+		if got := formatPhone(in); got != want {
+			t.Errorf("formatPhone(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDashboardStorageBarUsesNoInlineStyle(t *testing.T) {
+	var b strings.Builder
+	if err := templates.ExecuteTemplate(&b, "dashboard.html", dashboardData{AudioUsed: 600 << 20, AudioCap: 1 << 30}); err != nil {
+		t.Fatal(err)
+	}
+	html := b.String()
+	if strings.Contains(html, "style=") {
+		t.Error("inline style attributes are blocked by the page's CSP (style-src 'self'); the bar would stay empty")
+	}
+	if !strings.Contains(html, `<progress class="meter" max="100" value="58">`) {
+		t.Errorf("storage bar not rendered as <progress value=58>:\n%s", html)
 	}
 }

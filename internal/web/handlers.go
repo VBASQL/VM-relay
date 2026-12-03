@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -133,22 +134,29 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 type messagesData struct {
 	pageBase
-	Messages  []app.Voicemail
-	State     string
-	Number    string // kept for links from older versions (?number=)
-	Search    string
-	States    []app.State
-	Truncated bool // more rows matched than are shown
-	Limit     int
+	Messages    []app.Voicemail
+	State       string
+	Number      string // kept for links from older versions (?number=)
+	Search      string
+	States      []app.State
+	Truncated   bool // more rows matched than are shown
+	Limit       int  // rows shown at most this time
+	Step        int  // rows Load more adds
+	LoadMoreURL string
+	CanLoadMore bool // false at MaxListLimit: then only narrowing helps
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	show := outbox.DefaultListLimit
+	if n, err := strconv.Atoi(q.Get("show")); err == nil && n > show {
+		show = min(n, outbox.MaxListLimit)
+	}
 	f := outbox.Filter{
 		Number: strings.TrimSpace(q.Get("number")),
 		Search: strings.TrimSpace(q.Get("q")),
 		// One more than shown, to tell the operator when the list is cut off.
-		Limit: outbox.DefaultListLimit + 1,
+		Limit: show + 1,
 	}
 	if st := app.State(q.Get("state")); st.Valid() {
 		f.State = st
@@ -158,15 +166,24 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "list messages", err)
 		return
 	}
-	truncated := len(msgs) > outbox.DefaultListLimit
+	truncated := len(msgs) > show
 	if truncated {
-		msgs = msgs[:outbox.DefaultListLimit]
+		msgs = msgs[:show]
 	}
+	more := url.Values{}
+	for _, k := range []string{"q", "state", "number"} {
+		if v := q.Get(k); v != "" {
+			more.Set(k, v)
+		}
+	}
+	more.Set("show", strconv.Itoa(min(show+outbox.DefaultListLimit, outbox.MaxListLimit)))
 	s.render(w, "messages.html", messagesData{
 		pageBase: s.base("Messages", "messages", s.paused()),
 		Messages: msgs, State: q.Get("state"), Number: f.Number, Search: f.Search,
 		States:    []app.State{app.StateNew, app.StateDelivered, app.StateRetrying, app.StateFailed, app.StateSkipped},
-		Truncated: truncated, Limit: outbox.DefaultListLimit,
+		Truncated: truncated, Limit: show, Step: outbox.DefaultListLimit,
+		LoadMoreURL: "/messages?" + more.Encode(),
+		CanLoadMore: truncated && show < outbox.MaxListLimit,
 	})
 }
 

@@ -16,15 +16,31 @@ type Filter struct {
 	From   time.Time // received_at >= From, if set
 	To     time.Time // received_at <= To, if set
 	Number string    // substring match on caller_number, if set
-	// Search matches a caller number or external_id substring, or an exact UID
-	// (all digits). One box in the UI, so an operator can paste whatever they
-	// have: "558810", "avaya:hf-main:200:1:558810", "porta:" or a phone number.
+	// Search matches a caller number, caller name or external_id substring
+	// (case-insensitive), or an exact UID (all digits). One box in the UI, so an
+	// operator can paste whatever they have: "558810",
+	// "avaya:hf-main:200:1:558810", "porta:", a phone number or a name.
 	Search string
 	Limit  int // 0 means DefaultListLimit
 }
 
-// DefaultListLimit is how many rows the Messages page shows at most.
-const DefaultListLimit = 500
+// DefaultListLimit is how many rows the Messages page shows at first; Load more
+// adds as many again, up to MaxListLimit.
+const (
+	DefaultListLimit = 500
+	MaxListLimit     = 20000
+)
+
+// digitsOnly keeps the digits of s, for matching a formatted phone number.
+func digitsOnly(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if c >= '0' && c <= '9' {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
 
 // likeEscape makes s a literal LIKE pattern fragment (escape char \).
 func likeEscape(s string) string {
@@ -65,8 +81,13 @@ func (s *Store) List(ctx context.Context, f Filter) ([]app.Voicemail, error) {
 	}
 	if f.Search != "" {
 		pat := "%" + likeEscape(f.Search) + "%"
-		cond := `(caller_number LIKE ? ESCAPE '\' OR external_id LIKE ? ESCAPE '\'`
-		args = append(args, pat, pat)
+		cond := `(caller_number LIKE ? ESCAPE '\' OR external_id LIKE ? ESCAPE '\' OR caller_name LIKE ? ESCAPE '\'`
+		args = append(args, pat, pat, pat)
+		if digits := digitsOnly(f.Search); digits != "" && digits != f.Search {
+			// "+1 (845) 774-7771" as shown on screen finds 18457747771.
+			cond += ` OR caller_number LIKE ? ESCAPE '\'`
+			args = append(args, "%"+digits+"%")
+		}
 		if allDigits(f.Search) {
 			cond += ` OR uid=?`
 			args = append(args, f.Search)
@@ -74,7 +95,7 @@ func (s *Store) List(ctx context.Context, f Filter) ([]app.Voicemail, error) {
 		where = append(where, cond+")")
 	}
 	limit := f.Limit
-	if limit <= 0 || limit > 2001 {
+	if limit <= 0 || limit > MaxListLimit+1 {
 		limit = DefaultListLimit
 	}
 	q := `SELECT ` + messageColumns + ` FROM messages`

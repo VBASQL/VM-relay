@@ -16,7 +16,7 @@
     <tr><th>external_id</th><td>{{.M.ExternalID}}</td></tr>
     <tr><th>received_at</th><td>{{fmtTime .M.ReceivedAt}}</td></tr>
     <tr><th>caller_name</th><td>{{.M.CallerName}}</td></tr>
-    <tr><th>caller_number</th><td>{{.M.CallerNumber}}</td></tr>
+    <tr><th>caller_number</th><td>{{if .M.CallerNumber}}{{phone .M.CallerNumber}} <span class="muted">(sent as {{.M.CallerNumber}})</span>{{end}}</td></tr>
     <tr><th>mailbox</th><td>{{.M.Mailbox}}</td></tr>
     <tr><th>duration_seconds</th><td>{{.M.DurationSeconds}}</td></tr>
     <tr><th>audio_filename</th><td>{{.M.AudioFilename}}</td></tr>
