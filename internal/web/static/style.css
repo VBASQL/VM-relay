@@ -46,8 +46,16 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
 .card .v { font-size: 20px; font-weight: 600; margin-top: 4px; }
 .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
-.meter { height: 8px; background: var(--line); border-radius: 6px; margin-top: 8px; overflow: hidden; }
-.meter span { display: block; height: 100%; background: var(--accent); }
+/* A <progress> element: its fill comes from value/max, not an inline style,
+   which the page's Content-Security-Policy (style-src 'self') would block. */
+.meter { display: block; width: 100%; height: 8px; margin-top: 8px; border: 0; border-radius: 6px;
+  background: var(--line); overflow: hidden; -webkit-appearance: none; appearance: none; }
+.meter::-webkit-progress-bar { background: var(--line); border-radius: 6px; }
+.meter::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+.meter::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
+.meter.high::-webkit-progress-value { background: var(--warn); }
+.meter.high::-moz-progress-bar { background: var(--warn); }
+.loadmore { margin: 12px 0; }
 
 .pill { padding: 2px 8px; border-radius: 20px; font-size: 12px; border: 1px solid var(--line); }
 .pill.ok { background: rgba(34,197,94,.15); color: #bbf7d0; }
@@ -80,3 +88,4 @@ input, select { background: var(--bg); color: var(--text); border: 1px solid var
 .login label { margin: 14px 0; }
 .login button { width: 100%; }
 .notice { background: rgba(245, 158, 11, .12); border-left: 3px solid var(--warn); padding: 8px 12px; margin: 10px 0; font-size: 13px; }
+.nowrap { white-space: nowrap; }

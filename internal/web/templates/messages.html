@@ -9,13 +9,13 @@
       {{range .States}}<option value="{{.}}" {{if eq (printf "%s" .) $cur}}selected{{end}}>{{.}}</option>{{end}}
     </select>
   </label>
-  <label>Search<input type="text" name="q" value="{{.Search}}" placeholder="UID, ID or number" size="28"></label>
+  <label>Search<input type="text" name="q" value="{{.Search}}" placeholder="UID, ID, number or name" size="30"></label>
   {{if .Number}}<input type="hidden" name="number" value="{{.Number}}">{{end}}
   <button type="submit">Filter</button>
   {{if or .Search .Number .State}}<a href="/messages">Clear</a>{{end}}
 </form>
 
-{{if .Truncated}}<p class="notice">Showing the newest {{.Limit}} matches only. Narrow it with State or Search (a UID such as 558810, an ID, or a number) to find older messages.</p>{{end}}
+{{if .Truncated}}<p class="notice">Showing the newest {{.Limit}} matches. Use Load more below, or narrow it with State or Search (a UID such as 558810, an ID, a number or a name).</p>{{end}}
 
 <table class="list">
   <thead><tr><th>Received</th><th>Source</th><th>UID</th><th>Caller</th><th>Number</th><th>Mailbox</th><th>Dur</th><th>State</th><th>Sent</th><th>Att</th><th>Last error</th></tr></thead>
@@ -26,7 +26,7 @@
       <td>{{source .ExternalID}}</td>
       <td><a href="/messages/{{.ExternalID}}" title="{{.ExternalID}}">{{.UID}}</a></td>
       <td>{{if .CallerName}}{{.CallerName}}{{else}}<span class="muted">—</span>{{end}}</td>
-      <td>{{if .CallerNumber}}{{.CallerNumber}}{{else}}<span class="muted">withheld</span>{{end}}</td>
+      <td class="nowrap">{{if .CallerNumber}}{{phone .CallerNumber}}{{else}}<span class="muted">withheld</span>{{end}}</td>
       <td>{{.Mailbox}}</td>
       <td>{{.DurationSeconds}}s</td>
       <td><span class="pill {{stateClass .State}}">{{.State}}</span></td>
@@ -39,4 +39,5 @@
   {{end}}
   </tbody>
 </table>
+{{if .CanLoadMore}}<p class="loadmore"><a class="button" href="{{.LoadMoreURL}}">Load {{.Step}} more</a> <span class="muted">({{len .Messages}} shown)</span></p>{{end}}
 {{template "foot" .}}

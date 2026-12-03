@@ -25,6 +25,26 @@ var funcMap = template.FuncMap{
 	"stateClass": stateClass,
 	"pct":        pct,
 	"source":     sourceName,
+	"phone":      formatPhone,
+}
+
+// formatPhone shows a North American number as +1 (845) 774-7771, for the
+// screen only; what is stored and sent to the API is unchanged. Anything else
+// (international, extensions, withheld) is shown as received.
+func formatPhone(n string) string {
+	d := strings.TrimPrefix(n, "+")
+	if len(d) == 11 && d[0] == '1' {
+		d = d[1:]
+	}
+	if len(d) != 10 || d[0] < '2' || d[0] > '9' {
+		return n
+	}
+	for _, c := range d {
+		if c < '0' || c > '9' {
+			return n
+		}
+	}
+	return "+1 (" + d[:3] + ") " + d[3:6] + "-" + d[6:]
 }
 
 // sourceName names where a message came from, from its external_id prefix.

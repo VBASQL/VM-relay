@@ -33,7 +33,7 @@
   <div class="card">
     <div class="k">Audio storage</div>
     <div class="v">{{humanBytes .AudioUsed}} / {{humanBytes .AudioCap}}</div>
-    <div class="meter"><span style="width:{{pct .AudioUsed .AudioCap}}%"></span></div>
+    <progress class="meter{{if ge (pct .AudioUsed .AudioCap) 90}} high{{end}}" max="100" value="{{pct .AudioUsed .AudioCap}}">{{pct .AudioUsed .AudioCap}}%</progress>
   </div>
   <div class="card">
     <div class="k">Free disk</div>
