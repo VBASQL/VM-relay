@@ -156,3 +156,46 @@ func normalizePortaURL(s string) string {
 	s = strings.TrimSuffix(s, "/rest")
 	return strings.TrimRight(s, "/")
 }
+
+// smtp reads the optional ALERT_SMTP_* block. With ALERT_SMTP_HOST empty,
+// e-mail alerts are off and the other keys are ignored.
+func (v *validator) smtp() SMTP {
+	host := v.str("ALERT_SMTP_HOST", "")
+	if host == "" {
+		return SMTP{}
+	}
+	s := SMTP{
+		Host:     host,
+		Port:     v.intRange("ALERT_SMTP_PORT", 587, 1, 65535),
+		User:     v.str("ALERT_SMTP_USER", ""),
+		Password: v.secret("ALERT_SMTP_PASSWORD"),
+	}
+	s.From = v.str("ALERT_EMAIL_FROM", s.User)
+	for _, to := range strings.Split(v.str("ALERT_EMAIL_TO", ""), ",") {
+		if to = strings.TrimSpace(to); to != "" {
+			s.To = append(s.To, to)
+		}
+	}
+	if !plainAddress(s.From) {
+		v.errf("ALERT_EMAIL_FROM must be an e-mail address (got %q); it defaults to ALERT_SMTP_USER", s.From)
+	}
+	if len(s.To) == 0 {
+		v.errf("ALERT_EMAIL_TO must list at least one address when ALERT_SMTP_HOST is set")
+	}
+	for _, to := range s.To {
+		if !plainAddress(to) {
+			v.errf("ALERT_EMAIL_TO has an invalid address %q (use plain addresses separated by commas)", to)
+		}
+	}
+	return s
+}
+
+// plainAddress accepts a bare user@domain: no display name, spaces, angle
+// brackets or line breaks, so the value is safe in SMTP commands and headers.
+func plainAddress(a string) bool {
+	at := strings.IndexByte(a, '@')
+	if at <= 0 || at != strings.LastIndexByte(a, '@') || at == len(a)-1 {
+		return false
+	}
+	return !strings.ContainsAny(a, " \t\r\n<>,;\"")
+}

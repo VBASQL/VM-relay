@@ -261,3 +261,44 @@ func TestMarkReadAfterDelivery(t *testing.T) {
 		t.Error("MARK_READ_AFTER_DELIVERY=true not read")
 	}
 }
+
+func TestSMTPOffByDefaultAndParsed(t *testing.T) {
+	cfg, err := Load(writeEnv(t, "IMAP_PASSWORD=x\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SMTP.Enabled() || cfg.BacklogCount != 25 {
+		t.Errorf("defaults: smtp enabled=%v backlog=%d, want off and 25", cfg.SMTP.Enabled(), cfg.BacklogCount)
+	}
+	cfg, err = Load(writeEnv(t, `
+ALERT_SMTP_HOST=smtp.example.com
+ALERT_SMTP_USER=alerts@example.com
+ALERT_SMTP_PASSWORD=hunter2
+ALERT_EMAIL_TO=a@example.com, b@example.com
+ALERT_BACKLOG_COUNT=10
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	s := cfg.SMTP
+	if s.Port != 587 || s.From != "alerts@example.com" || len(s.To) != 2 || cfg.BacklogCount != 10 {
+		t.Errorf("parsed = %+v backlog=%d", s, cfg.BacklogCount)
+	}
+	for _, set := range cfg.Redacted() {
+		if set.Value == "hunter2" {
+			t.Errorf("%s leaked the SMTP password", set.Key)
+		}
+	}
+}
+
+func TestSMTPRejectsMissingOrBadAddresses(t *testing.T) {
+	_, err := Load(writeEnv(t, "ALERT_SMTP_HOST=smtp.example.com\nALERT_EMAIL_FROM=Relay <r@example.com>\n"))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"ALERT_EMAIL_FROM must be an e-mail address", "ALERT_EMAIL_TO must list at least one address"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}

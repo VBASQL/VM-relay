@@ -169,6 +169,12 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `UI_LISTEN` | `127.0.0.1:8765` | UI address. `0.0.0.0:8765` allows access from the LAN |
 | `UI_PASSWORD` | *(empty)* | Password for the UI |
 | `ALERT_NO_SUCCESS_MINUTES` | `15` | Alert when nothing has succeeded for this long |
+| `ALERT_BACKLOG_COUNT` | `25` | Alert when this many voicemails are waiting to be delivered |
+| `ALERT_SMTP_HOST` | *(empty)* | SMTP server for e-mail alerts; empty turns them off |
+| `ALERT_SMTP_PORT` | `587` | `587` (STARTTLS) or `465` (TLS). A server without TLS is refused unless it is on this PC |
+| `ALERT_SMTP_USER` / `ALERT_SMTP_PASSWORD` | *(empty)* | Login for the SMTP server, if it needs one |
+| `ALERT_EMAIL_FROM` | `ALERT_SMTP_USER` | Sender address |
+| `ALERT_EMAIL_TO` | *(empty)* | Recipients, separated by commas |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 Undelivered audio is never deleted, even when it's over the cap; vm-relay raises an alert instead.
@@ -214,6 +220,12 @@ Three things keep the relay going without anyone watching:
 - **Every network call has a time limit** (30 s by default, `API_TIMEOUT_SECONDS`), including connecting to Voicemail Pro: TCP connect, TLS handshake and the server's greeting.
 - **A watchdog** restarts the service if a cycle makes no progress for 10 minutes, whatever the cause. It cannot help if the whole PC is frozen or off; that needs a check from outside the PC.
 - **Windows restarts the service** a minute after it exits unexpectedly.
+
+### E-mail alerts
+
+With `ALERT_SMTP_HOST` set, every alert that appears as a banner in the UI is also e-mailed once when it starts (at most one e-mail per alert every 30 minutes): a backlog building up (`ALERT_BACKLOG_COUNT`), nothing delivered for `ALERT_NO_SUCCESS_MINUTES`, the API rejecting the token, a mailbox login refused, failed or unreadable voicemails, low disk space, a rebuilt mailbox, and a stalled cycle just before the service restarts itself. Send a test with `vm-relay test-email`.
+
+E-mail comes from the service itself, so it cannot report the PC being off or frozen.
 
 vm-relay is built to run unattended:
 

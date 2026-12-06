@@ -286,6 +286,7 @@ func (r *Relay) refreshAlerts(ctx context.Context, log *slog.Logger) {
 	// No success in the configured window, but only while there is work to send.
 	if !r.cfg.SendEnabled {
 		r.alerts.Clear(AlertKeyNoSuccess)
+		r.alerts.Clear(AlertKeyBacklog) // a dry run piles up by design
 		return
 	}
 	pending := 0
@@ -293,6 +294,16 @@ func (r *Relay) refreshAlerts(ctx context.Context, log *slog.Logger) {
 		if n, err := r.box.CountState(ctx, st); err == nil {
 			pending += n
 		}
+	}
+	// A backlog building up: voicemails arrive faster than they are delivered,
+	// or delivery has stopped. Raised early, by count, so someone hears about it
+	// while it is tens of voicemails rather than hundreds.
+	if r.cfg.BacklogCount > 0 && pending >= r.cfg.BacklogCount {
+		r.alerts.Raise(AlertKeyBacklog, AlertWarn, fmt.Sprintf(
+			"%d voicemails are waiting to be delivered (alert level: %d). They go out at up to %d a minute; if the number keeps growing, run `vm-relay check`.",
+			pending, r.cfg.BacklogCount, r.cfg.MaxSendsPerMin))
+	} else {
+		r.alerts.Clear(AlertKeyBacklog)
 	}
 	if pending == 0 {
 		r.alerts.Clear(AlertKeyNoSuccess)

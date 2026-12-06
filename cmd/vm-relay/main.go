@@ -29,6 +29,7 @@ Commands:
   run --once     Run exactly one cycle, then exit
   check          Test the certificate, Avaya login, mailbox and API; send nothing
   status         Show counts by state, last success and pause state
+  test-email     Send a test alert e-mail through ALERT_SMTP_HOST
   tray           Run the system-tray companion (Windows)
   install        Register the Windows service (--name, --env)
   uninstall      Remove the Windows service (--purge also deletes data)
@@ -64,6 +65,8 @@ func main() {
 		err = cmdCheck(args)
 	case "status":
 		err = cmdStatus(args)
+	case "test-email":
+		err = cmdTestEmail(args)
 	case "tray":
 		err = cmdTray(args)
 	case "install":

@@ -144,3 +144,25 @@ func TestSourceLoginDoesNotClearAPIAuthAlert(t *testing.T) {
 		t.Error("a successful mailbox login must not clear the API token alert")
 	}
 }
+
+func TestBacklogAlertRaisedAndCleared(t *testing.T) {
+	cfg := baseCfg()
+	cfg.BacklogCount = 3
+	cfg.MaxSendsPerMin = 1 // one delivery a cycle, so a backlog forms
+	h := newHarness(t, cfg)
+	h.src.snap.UIDValidity = 100
+	for uid := uint32(1); uid <= 5; uid++ {
+		h.addMessage(uid, h.clock.Now())
+	}
+	_ = h.relay.RunCycle(context.Background(), 1) // 5 found, 1 sent, 4 waiting
+	if !h.alerts.Has(AlertKeyBacklog) {
+		t.Fatal("expected the backlog alert with 4 waiting and a limit of 3")
+	}
+	for i := int64(2); i <= 4; i++ {
+		h.clock.advance(2 * time.Minute)
+		_ = h.relay.RunCycle(context.Background(), i)
+	}
+	if h.alerts.Has(AlertKeyBacklog) {
+		t.Error("backlog alert should clear once fewer than 3 are waiting")
+	}
+}

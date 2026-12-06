@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/vbasql/vm-relay/internal/avaya"
@@ -139,6 +140,12 @@ func cmdCheck(args []string) error {
 		failed++
 	} else {
 		fmt.Printf("  API:        reachable: %s\n", cfg.API.URL)
+	}
+	if cfg.SMTP.Enabled() {
+		fmt.Printf("  E-mail:     alerts to %s via %s:%d (test with: vm-relay test-email)\n",
+			strings.Join(cfg.SMTP.To, ", "), cfg.SMTP.Host, cfg.SMTP.Port)
+	} else {
+		fmt.Printf("  E-mail:     alerts off (ALERT_SMTP_HOST empty)\n")
 	}
 	fmt.Printf("  UI:         http://%s  (nothing was sent)\n", cfg.UI.Listen)
 	if failed > 0 {

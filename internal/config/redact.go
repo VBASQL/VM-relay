@@ -1,6 +1,9 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Setting is one row in the masked settings view shown in logs and the UI.
 type Setting struct {
@@ -57,6 +60,19 @@ func (c *Config) Redacted() []Setting {
 		{Key: "UI_PASSWORD", Value: mask(c.UI.Password), Secret: true},
 		{Key: "ALERT_NO_SUCCESS_MINUTES", Value: fmt.Sprint(int(c.AlertNoSuccess.Minutes()))},
 		{Key: "LOG_LEVEL", Value: c.Log.Level},
+	}
+	out = append(out, Setting{Key: "ALERT_BACKLOG_COUNT", Value: fmt.Sprint(c.BacklogCount)})
+	if c.SMTP.Enabled() {
+		out = append(out,
+			Setting{Key: "ALERT_SMTP_HOST", Value: c.SMTP.Host},
+			Setting{Key: "ALERT_SMTP_PORT", Value: fmt.Sprint(c.SMTP.Port)},
+			Setting{Key: "ALERT_SMTP_USER", Value: orEmpty(c.SMTP.User)},
+			Setting{Key: "ALERT_SMTP_PASSWORD", Value: mask(c.SMTP.Password), Secret: true},
+			Setting{Key: "ALERT_EMAIL_FROM", Value: c.SMTP.From},
+			Setting{Key: "ALERT_EMAIL_TO", Value: strings.Join(c.SMTP.To, ", ")},
+		)
+	} else {
+		out = append(out, Setting{Key: "ALERT_SMTP_HOST", Value: "(empty: e-mail alerts off)"})
 	}
 	if c.Porta.Enabled() {
 		out = append(out,

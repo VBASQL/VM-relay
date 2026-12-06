@@ -13,6 +13,7 @@ import (
 	"github.com/vbasql/vm-relay/internal/avaya"
 	"github.com/vbasql/vm-relay/internal/config"
 	"github.com/vbasql/vm-relay/internal/logx"
+	"github.com/vbasql/vm-relay/internal/notify"
 	"github.com/vbasql/vm-relay/internal/outbox"
 	"github.com/vbasql/vm-relay/internal/porta"
 	"github.com/vbasql/vm-relay/internal/sender"
@@ -43,6 +44,7 @@ type application struct {
 	snd    *sender.Sender
 	audio  *storage.DiskStore
 	alerts *app.AlertSet
+	mailer *notify.Alerter // nil when e-mail alerts are off
 	relay  *app.Relay
 	runner *app.Runner
 	web    *web.Server
@@ -102,13 +104,22 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 
 	snd := sender.New(cfg.API, http.DefaultTransport, logger.Logger)
 
+	var mailer *notify.Alerter
+	if cfg.SMTP.Enabled() {
+		mailer = notify.NewAlerter(notify.NewMailer(cfg.SMTP), logger.Logger, cfg.SiteName, version, "http://"+cfg.UI.Listen)
+	}
+
 	clock := app.SystemClock{}
 	alerts := app.NewAlertSet(clock, func(a app.Alert) {
-		// Every newly raised alert reaches the event log exactly once.
+		// Every newly raised alert reaches the event log exactly once, and the
+		// inbox when e-mail alerts are on.
 		if a.Level == app.AlertError {
 			logger.Error("alert raised", "alert", a.Key, "message", a.Message)
 		} else {
 			logger.Warn("alert raised", "alert", a.Key, "message", a.Message)
+		}
+		if mailer != nil {
+			mailer.Notify(a.Key, string(a.Level), a.Message)
 		}
 	})
 
@@ -121,7 +132,7 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 
 	return &application{
 		cfg: cfg, logger: logger, box: box, src: src, porta: portaSrc, snd: snd, audio: audioStore,
-		alerts: alerts, relay: relay, runner: runner, web: ui, closed: closers,
+		alerts: alerts, mailer: mailer, relay: relay, runner: runner, web: ui, closed: closers,
 	}, nil
 }
 
@@ -147,7 +158,17 @@ func (a *application) run(ctx context.Context) error {
 		"porta_enabled", a.cfg.Porta.Enabled(), "porta_mailbox", a.cfg.Porta.Label)
 	// A cycle stuck for stallLimit cannot be recovered from inside: exit, and
 	// Windows restarts the service after a minute (restart-on-failure).
-	a.runner.WatchStalls(stallLimit, func(time.Duration) {
+	a.runner.WatchStalls(stallLimit, func(stalled time.Duration) {
+		if a.mailer != nil {
+			// Sent before exiting, with its own time limit: the cycle is stuck, not us.
+			mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			if err := a.mailer.NotifyNow(mctx, app.AlertKeyStalled, string(app.AlertError), fmt.Sprintf(
+				"vm-relay made no progress for %d minutes and is restarting itself. Voicemails left meanwhile are picked up after the restart. If this repeats, check the Voicemail Pro server.",
+				int(stalled.Minutes()))); err != nil {
+				a.logger.Warn("alert email failed", "alert", app.AlertKeyStalled, "err", err.Error())
+			}
+			cancel()
+		}
 		a.Close() // flush and close the log before exiting
 		os.Exit(exitStalled)
 	})
@@ -168,6 +189,7 @@ func settingsFrom(cfg *config.Config) app.Settings {
 		HistoryKeep:      cfg.HistoryKeepDays,
 		DiskMinFreeBytes: cfg.DiskMinFreeGB * 1024 * 1024 * 1024,
 		AlertNoSuccess:   cfg.AlertNoSuccess,
+		BacklogCount:     cfg.BacklogCount,
 		MarkRead:         cfg.MarkRead,
 	}
 }

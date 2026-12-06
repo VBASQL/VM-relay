@@ -109,5 +109,7 @@ const (
 	AlertKeyLowDisk        = "low-disk"
 	AlertKeyUndeliveredCap = "undelivered-cap"
 	AlertKeyFailed         = "failed-messages"
+	AlertKeyBacklog        = "backlog"             // voicemails are piling up undelivered
+	AlertKeyStalled        = "stalled"             // a cycle made no progress; the service restarts
 	AlertKeyUnreadable     = "unreadable-messages" // in a mailbox but could not be read
 )
