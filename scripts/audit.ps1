@@ -91,7 +91,7 @@ foreach ($f in $files) {
 $events = @($events | Sort-Object T)
 function Prop($e, $n) { if ($e.PSObject.Properties.Name -contains $n) { $e.$n } else { $null } }
 
-"vm-relay delivery audit"
+"vm-relay delivery audit  (script version 2026-12-06.4)"
 "Window : $(Fmt $wFrom)  ->  $(Fmt $wTo)   (local time)"
 "Logs   : $($files.Count) file(s) in $LogDir, $($events.Count) log lines read around the window"
 # ---------- 0. the PC itself (Windows event log) ----------
