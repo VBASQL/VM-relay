@@ -4,6 +4,9 @@
 
 .DESCRIPTION
   Reads vm-relay's JSON logs (current and rotated .gz, kept 30 days) and reports:
+    0. The PC itself, from the Windows event log: uptime, boots and shutdowns
+       (clean, unexpected/power loss, Windows Update), sleep and wake, vm-relay
+       service stops/crashes, network disconnects, and the idle-sleep setting
     1. Service starts/stops and gaps in the 30-second polling (service down or hung)
     2. Cycle errors (e.g. Avaya or PortaSwitch login/connection failures), grouped
     3. Every voicemail found in the window and whether/when it was delivered
@@ -86,9 +89,79 @@ function Prop($e, $n) { if ($e.PSObject.Properties.Name -contains $n) { $e.$n } 
 "vm-relay delivery audit"
 "Window : $(Fmt $wFrom)  ->  $(Fmt $wTo)   (local time)"
 "Logs   : $($files.Count) file(s) in $LogDir, $($events.Count) log lines read around the window"
-if ($events.Count -eq 0) { 'No log lines in or near the window. Is the window right, and older than 30 days?'; return }
+# ---------- 0. the PC itself (Windows event log) ----------
+Section '0. The PC: uptime, restarts, sleep, power loss, service, network'
+try {
+  $os = Get-CimInstance Win32_OperatingSystem
+  $boot = $os.LastBootUpTime
+  '  {0}: up since {1} ({2})' -f $env:COMPUTERNAME, $boot.ToString('MM-dd HH:mm:ss'), (Dur ((Get-Date) - $boot))
+} catch { "  Uptime unavailable: $($_.Exception.Message)" }
+
+# System-log events that explain a silent night. Ids: 6005 log started (boot), 6006 clean
+# shutdown, 6008 unexpected shutdown, 1074 restart/shutdown requested (who/why),
+# 41 Kernel-Power (rebooted without clean shutdown: power loss/crash), 42 entering sleep,
+# 1 Power-Troubleshooter (woke from sleep), 7036 service state, 7031/7034 service crashed.
+$pcIds = 6005, 6006, 6008, 1074, 41, 42, 1, 7031, 7034, 7036
+try {
+  $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $pcIds; StartTime = $From; EndTime = $To } -ErrorAction SilentlyContinue |
+    Where-Object {
+      $ev = $_   # inside switch, $_ is the switch value, not the event
+      if ($ev.Id -eq 1) { $ev.ProviderName -eq 'Microsoft-Windows-Power-Troubleshooter' }
+      elseif ($ev.Id -in 41, 42) { $ev.ProviderName -eq 'Microsoft-Windows-Kernel-Power' }
+      elseif ($ev.Id -in 7031, 7034, 7036) { [string]$ev.Message -match 'vm-relay' }
+      else { $true } } | Sort-Object TimeCreated)
+  if (-not $sys.Count) { '  No boots, shutdowns, sleep, power loss or vm-relay service changes in the window.' }
+  foreach ($ev in $sys) {
+    $what = switch ($ev.Id) {
+      6005 { 'PC STARTED (boot)' }
+      6006 { 'PC shut down cleanly' }
+      6008 { 'UNEXPECTED SHUTDOWN (power loss or crash) before this boot' }
+      1074 {
+        $m = [string]$ev.Message
+        $kind = if ($m -match 'restart') { 'RESTART' } else { 'SHUTDOWN' }
+        if ($m -match 'MoUsoCoreWorker|UsoClient|TrustedInstaller|wuauclt|Windows Update') { "$kind BY WINDOWS UPDATE" }
+        elseif ($m -match 'StartMenuExperienceHost|explorer\.exe') { "$kind from the Start menu (someone signed in)" }
+        elseif ($m -match 'shutdown\.exe') { "$kind by a shutdown command or script" }
+        else { "$kind requested: " + (($m -split "`r?`n")[0]) }
+      }
+      41   { 'REBOOTED WITHOUT CLEAN SHUTDOWN (power loss, crash or hard reset)' }
+      42   { 'PC WENT TO SLEEP' }
+      1    { 'PC woke from sleep' }
+      7031 { 'vm-relay SERVICE CRASHED (Windows restarts it after 1 minute)' }
+      7034 { 'vm-relay SERVICE CRASHED' }
+      7036 { 'Service: ' + (($ev.Message -split "`r?`n")[0]) }
+    }
+    '  {0}  {1}' -f $ev.TimeCreated.ToString('MM-dd HH:mm:ss'), ($what.Substring(0, [Math]::Min(150, $what.Length)))
+  }
+} catch { "  System event log unavailable: $($_.Exception.Message)" }
+
+# Network connected/disconnected (NetworkProfile operational log, if enabled).
+try {
+  # Each disconnect, with the next reconnect, so the outage length is visible.
+  $net = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000, 10001; StartTime = $From; EndTime = $To } -ErrorAction SilentlyContinue | Sort-Object TimeCreated)
+  $downs = @($net | Where-Object Id -eq 10001)
+  if (-not $downs.Count) { '  No network disconnects recorded in the window.' }
+  foreach ($dn in $downs) {
+    $up = @($net | Where-Object { $_.Id -eq 10000 -and $_.TimeCreated -gt $dn.TimeCreated } | Select-Object -First 1)
+    if ($up.Count) { '  {0}  NETWORK DISCONNECTED, back at {1} ({2})' -f $dn.TimeCreated.ToString('MM-dd HH:mm:ss'), $up[0].TimeCreated.ToString('HH:mm:ss'), (Dur ($up[0].TimeCreated - $dn.TimeCreated)) }
+    else { '  {0}  NETWORK DISCONNECTED (no reconnect recorded in the window)' -f $dn.TimeCreated.ToString('MM-dd HH:mm:ss') }
+  }
+} catch { '  Network log unavailable.' }
+
+# Sleep setting on mains power: if non-zero, the PC sleeps when idle and vm-relay stops.
+try {
+  $q = (powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE) -join "`n"
+  if ($q -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') {
+    $sec = [Convert]::ToInt32($matches[1], 16)
+    if ($sec -eq 0) { '  Sleep when idle (plugged in): Never  - good for a relay PC.' }
+    else { '  Sleep when idle (plugged in): after {0} min  <- THE PC CAN SLEEP AT NIGHT; set it to Never.' -f [math]::Round($sec / 60) }
+  }
+} catch { '  Sleep setting unavailable.' }
+
+if ($events.Count -eq 0) { ''; 'No vm-relay log lines in or near the window: the service did not run then (see section 0), or the window is older than 30 days.'; return }
 $oldest = $events[0].T
 if ($oldest -gt $wFrom) { "NOTE   : logs only start at $(Fmt $oldest); earlier parts of the window cannot be audited." }
+
 
 # ---------- index ----------
 $found = @{}; $skipped = @{}; $deliv = @{}; $attempts = New-Object System.Collections.Generic.List[object]
