@@ -151,6 +151,9 @@ type Settings struct {
 	HistoryKeep      time.Duration
 	DiskMinFreeBytes int64
 	AlertNoSuccess   time.Duration
+	// BacklogCount raises the backlog alert when this many voicemails are
+	// waiting to be delivered (0 = never).
+	BacklogCount int
 	// MarkRead marks each voicemail read in its mailbox once the API has
 	// accepted it, so mailbox housekeeping (which deletes only read messages)
 	// can clear it. Off by default: it turns the message-waiting light off.

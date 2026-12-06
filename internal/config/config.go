@@ -34,6 +34,8 @@ type Config struct {
 	SendEnabled     bool
 	MarkRead        bool // MARK_READ_AFTER_DELIVERY
 	AlertNoSuccess  time.Duration
+	BacklogCount    int  // ALERT_BACKLOG_COUNT
+	SMTP            SMTP // e-mail alerts; off unless ALERT_SMTP_HOST is set
 	DataDir         string
 	AudioDir        string
 	AudioKeepDays   time.Duration
@@ -54,6 +56,19 @@ type IMAP struct {
 	Password   string
 	Timeout    time.Duration
 }
+
+// SMTP holds the optional e-mail alert settings.
+type SMTP struct {
+	Host     string
+	Port     int
+	User     string
+	Password string
+	From     string
+	To       []string
+}
+
+// Enabled reports whether e-mail alerts are configured.
+func (s SMTP) Enabled() bool { return s.Host != "" }
 
 // Addr is host:port for dialling.
 func (i IMAP) Addr() string { return net.JoinHostPort(i.Host, strconv.Itoa(i.Port)) }
@@ -210,6 +225,8 @@ func Load(path string) (*Config, error) {
 	cfg.HistoryKeepDays = time.Duration(v.intRange("HISTORY_KEEP_DAYS", 90, 1, 3650)) * 24 * time.Hour
 	cfg.DiskMinFreeGB = int64(v.intRange("DISK_MIN_FREE_GB", 5, 0, 1<<20))
 	cfg.AlertNoSuccess = time.Duration(v.intRange("ALERT_NO_SUCCESS_MINUTES", 15, 1, 10080)) * time.Minute
+	cfg.BacklogCount = v.intRange("ALERT_BACKLOG_COUNT", 25, 1, 100000)
+	cfg.SMTP = v.smtp()
 
 	cfg.UI = UI{
 		Listen:   v.str("UI_LISTEN", "127.0.0.1:8765"),
@@ -279,6 +296,9 @@ func (c *Config) RequireRuntime() error {
 		if _, err := os.Stat(c.IMAP.CAFile); err != nil {
 			problems = append(problems, fmt.Sprintf("IMAP_CA_FILE not readable: %v", err))
 		}
+	}
+	if c.SMTP.Enabled() && c.SMTP.User != "" && c.SMTP.Password == "" {
+		problems = append(problems, "ALERT_SMTP_USER is set but ALERT_SMTP_PASSWORD is empty")
 	}
 	if c.Porta.Enabled() && c.Porta.Password == "" && c.Porta.Token == "" {
 		problems = append(problems, "PORTA_URL is set but PORTA_PASSWORD and PORTA_API_TOKEN are both empty")
