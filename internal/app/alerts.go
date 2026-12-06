@@ -2,6 +2,7 @@ package app
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -100,11 +101,24 @@ func (s *AlertSet) Active() []Alert {
 // clears another's banner.
 func SourceAuthAlertKey(kind SourceKind) string { return alertKeySourceAuth + string(kind) }
 
+// SourceDownAlertKey is the alert raised while a source cannot be reached or
+// read for any reason other than a refused login.
+func SourceDownAlertKey(kind SourceKind) string { return alertKeySourceDown + string(kind) }
+
+// IsOutageAlert reports whether an alert means Avaya, PortaSwitch or the
+// receiving API is not working: a source not answering or refusing the login,
+// the API refusing the token, or nothing delivered with voicemails waiting.
+func IsOutageAlert(key string) bool {
+	return key == AlertKeyAuth || key == AlertKeyNoSuccess ||
+		strings.HasPrefix(key, alertKeySourceAuth) || strings.HasPrefix(key, alertKeySourceDown)
+}
+
 // Alert keys. Stable strings so the same condition updates in place.
 const (
 	AlertKeyUIDValidity    = "uidvalidity"
 	AlertKeyAuth           = "auth"         // the receiving API refused the token
 	alertKeySourceAuth     = "source-auth:" // + SourceKind: a mailbox login was refused
+	alertKeySourceDown     = "source-down:" // + SourceKind: a mailbox is not answering
 	AlertKeyNoSuccess      = "no-success"
 	AlertKeyLowDisk        = "low-disk"
 	AlertKeyUndeliveredCap = "undelivered-cap"

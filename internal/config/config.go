@@ -34,11 +34,13 @@ type Config struct {
 	SendEnabled     bool
 	MarkRead        bool // MARK_READ_AFTER_DELIVERY
 	AlertNoSuccess  time.Duration
-	BacklogCount    int  // ALERT_BACKLOG_COUNT
-	MemoryLimitMB   int  // ALERT_MEMORY_MB: vm-relay's own memory
-	HandleLimit     int  // ALERT_HANDLES: vm-relay's own open handles
-	EmailAll        bool // ALERT_EMAIL_SCOPE=all; default false = system alerts only
-	SMTP            SMTP // e-mail alerts; off unless ALERT_SMTP_HOST is set
+	BacklogCount    int           // ALERT_BACKLOG_COUNT
+	MemoryLimitMB   int           // ALERT_MEMORY_MB: vm-relay's own memory
+	HandleLimit     int           // ALERT_HANDLES: vm-relay's own open handles
+	EmailAll        bool          // ALERT_EMAIL_SCOPE=all: every alert, as soon as it is raised
+	EmailOutages    bool          // ALERT_EMAIL_SCOPE=outages (default): also outages that last
+	EmailAfter      time.Duration // ALERT_EMAIL_AFTER_MINUTES: how long an outage must last
+	SMTP            SMTP          // e-mail alerts; off unless ALERT_SMTP_HOST is set
 	DataDir         string
 	AudioDir        string
 	AudioKeepDays   time.Duration
@@ -68,6 +70,9 @@ type SMTP struct {
 	Password string
 	From     string
 	To       []string
+	// AllowPlain lets mail go to a relay that offers no encryption and takes no
+	// password (ALERT_SMTP_ALLOW_PLAIN). A password is never sent without TLS.
+	AllowPlain bool
 }
 
 // Enabled reports whether e-mail alerts are configured.
@@ -231,13 +236,16 @@ func Load(path string) (*Config, error) {
 	cfg.BacklogCount = v.intRange("ALERT_BACKLOG_COUNT", 25, 1, 100000)
 	cfg.MemoryLimitMB = v.intRange("ALERT_MEMORY_MB", 400, 50, 1<<20)
 	cfg.HandleLimit = v.intRange("ALERT_HANDLES", 3000, 100, 1<<24)
-	switch scope := strings.ToLower(v.str("ALERT_EMAIL_SCOPE", "system")); scope {
+	switch scope := strings.ToLower(v.str("ALERT_EMAIL_SCOPE", "outages")); scope {
 	case "system":
+	case "outages":
+		cfg.EmailOutages = true
 	case "all":
 		cfg.EmailAll = true
 	default:
-		v.errf("ALERT_EMAIL_SCOPE must be system or all (got %q)", scope)
+		v.errf("ALERT_EMAIL_SCOPE must be system, outages or all (got %q)", scope)
 	}
+	cfg.EmailAfter = time.Duration(v.intRange("ALERT_EMAIL_AFTER_MINUTES", 10, 1, 1440)) * time.Minute
 	cfg.SMTP = v.smtp()
 
 	cfg.UI = UI{

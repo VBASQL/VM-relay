@@ -29,13 +29,14 @@ type Alerter struct {
 
 	mu   sync.Mutex
 	last map[string]time.Time // alert key -> when it was last e-mailed
+	held map[string]time.Time // alert key -> the occurrence (its start) NotifyHeld e-mailed
 	wg   sync.WaitGroup
 }
 
 // NewAlerter returns an Alerter that sends through send.
 func NewAlerter(send Sender, log *slog.Logger, site, version, uiURL string) *Alerter {
 	return &Alerter{send: send, log: log, site: site, version: version, uiURL: uiURL,
-		gap: minGap, now: time.Now, last: map[string]time.Time{}}
+		gap: minGap, now: time.Now, last: map[string]time.Time{}, held: map[string]time.Time{}}
 }
 
 // Notify e-mails the alert in the background and returns at once, so a slow
@@ -45,6 +46,36 @@ func (a *Alerter) Notify(key, level, message string) {
 	if !a.due(key) {
 		return
 	}
+	a.sendAsync(key, level, message)
+}
+
+// NotifyHeld e-mails an alert only once it has lasted hold, and once per
+// occurrence, so a connection that drops and comes straight back sends nothing.
+// since is when this occurrence began: an alert that clears and returns has a
+// new since and waits out hold again. Call it repeatedly while the alert is
+// active.
+func (a *Alerter) NotifyHeld(key, level, message string, since time.Time, hold time.Duration) {
+	lasted := a.now().Sub(since)
+	if lasted < hold {
+		return
+	}
+	a.mu.Lock()
+	sent := a.held[key].Equal(since)
+	a.mu.Unlock()
+	if sent || !a.due(key) {
+		return
+	}
+	a.mu.Lock()
+	a.held[key] = since
+	a.mu.Unlock()
+	if m := int(lasted.Minutes()); m > 0 {
+		message = fmt.Sprintf("%s (This has lasted %d minutes so far.)", message, m)
+	}
+	a.sendAsync(key, level, message)
+}
+
+// sendAsync sends in the background; the caller has already checked due.
+func (a *Alerter) sendAsync(key, level, message string) {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()

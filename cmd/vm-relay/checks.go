@@ -82,6 +82,18 @@ func (c *checker) TestAPI(ctx context.Context) error {
 	return nil
 }
 
+// emailScope names which alerts are e-mailed, as written in ALERT_EMAIL_SCOPE.
+func emailScope(cfg *config.Config) string {
+	switch {
+	case cfg.EmailAll:
+		return "all"
+	case cfg.EmailOutages:
+		return fmt.Sprintf("outages (after %d min)", int(cfg.EmailAfter.Minutes()))
+	default:
+		return "system"
+	}
+}
+
 // cmdCheck tests the certificate, Avaya login, mailbox and API; sends nothing.
 func cmdCheck(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
@@ -142,8 +154,8 @@ func cmdCheck(args []string) error {
 		fmt.Printf("  API:        reachable: %s\n", cfg.API.URL)
 	}
 	if cfg.SMTP.Enabled() {
-		fmt.Printf("  E-mail:     alerts to %s via %s:%d (test with: vm-relay test-email)\n",
-			strings.Join(cfg.SMTP.To, ", "), cfg.SMTP.Host, cfg.SMTP.Port)
+		fmt.Printf("  E-mail:     alerts to %s via %s:%d, scope %s (test with: vm-relay test-email)\n",
+			strings.Join(cfg.SMTP.To, ", "), cfg.SMTP.Host, cfg.SMTP.Port, emailScope(cfg))
 	} else {
 		fmt.Printf("  E-mail:     alerts off (ALERT_SMTP_HOST empty)\n")
 	}

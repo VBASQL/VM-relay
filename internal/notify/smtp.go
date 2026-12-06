@@ -8,8 +8,10 @@
 //
 // Security: the password is only ever sent over TLS (implicit on port 465,
 // STARTTLS otherwise). A server that offers no STARTTLS is refused, unless it
-// is on this machine (a local relay), where no password is sent in the clear
-// across a network. Ref: RFC 5321 (SMTP), RFC 3207 (STARTTLS), RFC 5322.
+// is on this machine (a local relay) or ALERT_SMTP_ALLOW_PLAIN names it as a
+// relay that takes no password; then only the alert text crosses the network
+// unencrypted, never a credential. Ref: RFC 5321 (SMTP), RFC 3207 (STARTTLS),
+// RFC 5322.
 package notify
 
 import (
@@ -88,8 +90,8 @@ func (m *Mailer) Send(ctx context.Context, subject, body string) error {
 				return fmt.Errorf("%s: STARTTLS with %s: %w", op, addr, err)
 			}
 			secure = true
-		} else if !isLoopback(m.cfg.Host) {
-			return fmt.Errorf("%s: %s offers no STARTTLS; refusing to send over an unencrypted connection", op, addr)
+		} else if !plainAllowed(m.cfg) {
+			return fmt.Errorf("%s: %s offers no STARTTLS; refusing to send over an unencrypted connection (for a relay that needs no password, set ALERT_SMTP_ALLOW_PLAIN=true)", op, addr)
 		}
 	}
 	if m.cfg.User != "" {
@@ -155,6 +157,10 @@ func domainOf(addr string) string {
 	}
 	return "localhost"
 }
+
+// plainAllowed reports whether a message may be sent to cfg's server without
+// encryption: it is this machine, or the operator said the relay offers none.
+func plainAllowed(cfg config.SMTP) bool { return cfg.AllowPlain || isLoopback(cfg.Host) }
 
 // isLoopback reports whether host is this machine.
 func isLoopback(host string) bool {

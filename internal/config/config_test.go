@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/vbasql/vm-relay/internal/apperr"
@@ -300,5 +301,43 @@ func TestSMTPRejectsMissingOrBadAddresses(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
+	}
+}
+
+func TestEmailScopeAndPlainRelay(t *testing.T) {
+	cfg, err := Load(writeEnv(t, "IMAP_PASSWORD=x\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.EmailOutages || cfg.EmailAll || cfg.EmailAfter != 10*time.Minute {
+		t.Errorf("defaults: outages=%v all=%v after=%s, want outages after 10m", cfg.EmailOutages, cfg.EmailAll, cfg.EmailAfter)
+	}
+	cfg, err = Load(writeEnv(t, `
+ALERT_EMAIL_SCOPE=system
+ALERT_SMTP_HOST=relay.example.net
+ALERT_SMTP_PORT=2525
+ALERT_SMTP_ALLOW_PLAIN=true
+ALERT_EMAIL_FROM=noreply@example.net
+ALERT_EMAIL_TO=a@example.com
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.EmailOutages || cfg.EmailAll || !cfg.SMTP.AllowPlain || cfg.SMTP.Port != 2525 {
+		t.Errorf("parsed: outages=%v all=%v smtp=%+v", cfg.EmailOutages, cfg.EmailAll, cfg.SMTP)
+	}
+
+	_, err = Load(writeEnv(t, `
+ALERT_SMTP_HOST=relay.example.net
+ALERT_SMTP_ALLOW_PLAIN=true
+ALERT_SMTP_USER=u@example.net
+ALERT_SMTP_PASSWORD=hunter2
+ALERT_EMAIL_TO=a@example.com
+`))
+	if err == nil || !strings.Contains(err.Error(), "ALERT_SMTP_ALLOW_PLAIN=true cannot be combined with ALERT_SMTP_USER") {
+		t.Errorf("plain relay with a login: err = %v, want it refused", err)
+	}
+	if _, err := Load(writeEnv(t, "ALERT_EMAIL_SCOPE=everything\n")); err == nil {
+		t.Error("an unknown ALERT_EMAIL_SCOPE should be refused")
 	}
 }
