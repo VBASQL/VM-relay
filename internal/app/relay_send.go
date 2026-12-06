@@ -35,6 +35,7 @@ func (r *Relay) sendDue(ctx context.Context, log *slog.Logger, res *cycleResult)
 		return
 	}
 	for _, v := range due {
+		r.touch()
 		if ctx.Err() != nil {
 			return // shutting down; the rest stay due for next time
 		}

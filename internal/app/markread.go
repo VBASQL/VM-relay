@@ -27,6 +27,8 @@ const (
 // logged once and retried after markRetry; the rows stay pending, so nothing
 // is lost.
 func (r *Relay) markRead(ctx context.Context, p polled) {
+	r.touch()
+	defer r.touch()
 	prefix := r.idPrefix(p.src)
 	now := r.clock.Now()
 	if until, ok := r.markBackoff[prefix]; ok && now.Before(until) {

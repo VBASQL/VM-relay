@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/vbasql/vm-relay/internal/apperr"
@@ -28,6 +29,7 @@ type Relay struct {
 
 	throttle     *throttle
 	unreadable   *unreadable
+	progress     atomic.Int64         // wall-clock UnixNano of the last step that finished; see touch
 	markBackoff  map[string]time.Time // source idPrefix -> no marking before this
 	present      *presence            // mailboxes as of the latest cycle; nil before one
 	sleep        func(ctx context.Context, d time.Duration) error
@@ -49,6 +51,16 @@ func NewRelay(sources []Source, box Outbox, up Uploader, audio AudioStore, disk 
 		serviceStart: clock.Now(),
 	}
 }
+
+// touch records that the cycle just made progress. The Runner's watchdog reads
+// it to tell a slow cycle (still touching) from a stuck one.
+//
+// Why wall-clock time, not the injected Clock: it measures how long the process
+// has really been stuck, which a test clock cannot tell.
+func (r *Relay) touch() { r.progress.Store(time.Now().UnixNano()) }
+
+// LastProgress is when the relay last finished a step of a cycle.
+func (r *Relay) LastProgress() time.Time { return time.Unix(0, r.progress.Load()) }
 
 // sleepCtx waits for d or until ctx is cancelled. It is the real sleeper; tests
 // inject a no-op so throttle pacing can be asserted without wall-clock delay.
@@ -106,6 +118,8 @@ func (r *Relay) RunCycle(ctx context.Context, cycle int64) (err error) {
 	}()
 
 	log.Debug("cycle start")
+	r.touch()
+	defer r.touch()
 
 	var ready []polled
 	var srcErrs []error
@@ -178,7 +192,9 @@ func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (po
 	log := cycleLog.With("source", string(src.Kind), "mailbox", src.Label)
 	authKey := SourceAuthAlertKey(src.Kind)
 
+	r.touch()
 	snap, err := src.Mail.Snapshot(ctx)
+	r.touch()
 	if err != nil {
 		// Auth means every attempt will fail the same way until the credential
 		// is fixed: alert, so it is not only in the log.
@@ -274,6 +290,7 @@ func (r *Relay) harvest(ctx context.Context, p polled, res *cycleResult) {
 	now := r.clock.Now()
 	present := make(map[string]bool, len(p.snap.UIDs))
 	for _, uid := range p.snap.UIDs {
+		r.touch()
 		res.found++
 		id := ExternalID(p.src.Kind, r.cfg.SiteName, p.src.Label, p.snap.UIDValidity, uid)
 		present[id] = true
