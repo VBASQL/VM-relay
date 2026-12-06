@@ -111,5 +111,6 @@ const (
 	AlertKeyFailed         = "failed-messages"
 	AlertKeyBacklog        = "backlog"             // voicemails are piling up undelivered
 	AlertKeyStalled        = "stalled"             // a cycle made no progress; the service restarts
+	AlertKeyResources      = "resources"           // vm-relay's own memory or handles are building up
 	AlertKeyUnreadable     = "unreadable-messages" // in a mailbox but could not be read
 )
