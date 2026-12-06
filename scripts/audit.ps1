@@ -1,0 +1,281 @@
+<#
+.SYNOPSIS
+  Audit vm-relay deliveries for a time window (default: last night), read-only.
+
+.DESCRIPTION
+  Reads vm-relay's JSON logs (current and rotated .gz, kept 30 days) and reports:
+    1. Service starts/stops and gaps in the 30-second polling (service down or hung)
+    2. Cycle errors (e.g. Avaya or PortaSwitch login/connection failures), grouped
+    3. Every voicemail found in the window and whether/when it was delivered
+    4. HTTP status of every delivery attempt (201, 200, 409, 5xx, network = 0 ...)
+    5. Retries, give-ups, permanent failures, unreadable messages, alerts
+    6. Delay from voicemail received -> picked up -> delivered, with slow ones listed
+    7. An hour-by-hour table
+    8. Mailbox cross-check: every voicemail Voicemail Pro holds for the window
+       (including ones already deleted but not yet purged) is matched against
+       vm-relay's log, so a voicemail vm-relay never saw shows up as MISSING.
+       Opens the mailbox with EXAMINE: nothing can change.
+
+  Nothing is changed anywhere. Needs an elevated PowerShell (the .env and logs
+  are locked to Administrators).
+
+.EXAMPLE
+  .\audit.ps1                                   # last night: yesterday 17:00 -> today 09:00
+.EXAMPLE
+  .\audit.ps1 -From '2026-12-05 18:00' -To '2026-12-06 08:00'
+.EXAMPLE
+  .\audit.ps1 -Hours 24 -NoMailbox              # last 24 h, logs only
+#>
+[CmdletBinding()]
+param(
+  [Nullable[datetime]]$From,
+  [Nullable[datetime]]$To,
+  [int]$Hours = 0,                 # alternative to -From/-To: the last N hours
+  [int]$GapMinutes = 3,            # polling silence longer than this is reported
+  [int]$SlowMinutes = 5,           # received -> delivered longer than this is listed
+  [switch]$NoMailbox,              # skip the Voicemail Pro cross-check
+  [string]$LogDir  = (Join-Path $env:ProgramData 'vm-relay\logs'),
+  [string]$EnvPath = (Join-Path $env:ProgramData 'vm-relay\.env')
+)
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+$inv = [Globalization.CultureInfo]::InvariantCulture
+
+# ---------- window ----------
+$now = Get-Date
+if ($Hours -gt 0) { $From = $now.AddHours(-$Hours); $To = $now }
+if (-not $From) { $From = $now.Date.AddDays(-1).AddHours(17) }
+if (-not $To)   { $To   = $now.Date.AddHours(9); if ($To -gt $now) { $To = $now } }
+$wFrom = [datetimeoffset]$From; $wTo = [datetimeoffset]$To
+function In-Window([datetimeoffset]$t) { $t -ge $wFrom -and $t -le $wTo }
+function Fmt($t) { if ($null -eq $t) { '-' } else { ([datetimeoffset]$t).ToLocalTime().ToString('MM-dd HH:mm:ss') } }
+function Dur([timespan]$d) { if ($d.TotalHours -ge 1) { '{0:0}h{1:00}m' -f [math]::Floor($d.TotalHours), $d.Minutes } elseif ($d.TotalMinutes -ge 1) { '{0:0}m{1:00}s' -f [math]::Floor($d.TotalMinutes), $d.Seconds } else { '{0:0}s' -f $d.TotalSeconds } }
+function Section($t) { ''; ('=' * 78); " $t"; ('=' * 78) }
+function Uid-Of([string]$id) { $i = $id.LastIndexOf(':'); if ($i -lt 0) { return '' } ; $id.Substring($i + 1) }
+
+# ---------- read logs (current + rotated .gz) ----------
+if (-not (Test-Path $LogDir)) { throw "Log folder $LogDir not found (run as Administrator on the vm-relay PC)." }
+$files = Get-ChildItem $LogDir -Filter 'vm-relay*.log*' | Sort-Object LastWriteTime
+$events = New-Object System.Collections.Generic.List[object]
+$pad = [timespan]::FromDays(1)   # read a day either side, to link messages across the window edges
+foreach ($f in $files) {
+  if ($f.LastWriteTime -lt $From.AddDays(-2)) { continue }
+  $lines = if ($f.Name -like '*.gz') {
+    $fs = [IO.File]::OpenRead($f.FullName)
+    try { $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
+          $sr = New-Object IO.StreamReader($gz); $txt = $sr.ReadToEnd(); $sr.Dispose(); $txt -split "`n" }
+    finally { $fs.Dispose() }
+  } else {
+    # The service has the current log open; share-read it.
+    $fs = New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite')
+    try { $sr = New-Object IO.StreamReader($fs); $txt = $sr.ReadToEnd(); $sr.Dispose(); $txt -split "`n" } finally { $fs.Dispose() }
+  }
+  foreach ($l in $lines) {
+    if ($l -notmatch '^\s*\{') { continue }
+    try { $e = $l | ConvertFrom-Json } catch { continue }
+    if (-not ($e.PSObject.Properties.Name -contains 'time')) { continue }
+    $t = [datetimeoffset]::Parse($e.time, $inv)
+    if ($t -lt ($wFrom - $pad) -or $t -gt ($wTo + $pad)) { continue }
+    $e | Add-Member -NotePropertyName T -NotePropertyValue $t -Force
+    $events.Add($e)
+  }
+}
+$events = @($events | Sort-Object T)
+function Prop($e, $n) { if ($e.PSObject.Properties.Name -contains $n) { $e.$n } else { $null } }
+
+"vm-relay delivery audit"
+"Window : $(Fmt $wFrom)  ->  $(Fmt $wTo)   (local time)"
+"Logs   : $($files.Count) file(s) in $LogDir, $($events.Count) log lines read around the window"
+if ($events.Count -eq 0) { 'No log lines in or near the window. Is the window right, and older than 30 days?'; return }
+$oldest = $events[0].T
+if ($oldest -gt $wFrom) { "NOTE   : logs only start at $(Fmt $oldest); earlier parts of the window cannot be audited." }
+
+# ---------- index ----------
+$found = @{}; $skipped = @{}; $deliv = @{}; $attempts = New-Object System.Collections.Generic.List[object]
+$problems = New-Object System.Collections.Generic.List[object]
+foreach ($e in $events) {
+  $id = Prop $e 'external_id'
+  switch ($e.msg) {
+    'new message found' {
+      $rec = $null; $r = Prop $e 'received'; if ($r) { try { $rec = [datetimeoffset]::Parse($r, $inv) } catch {} }
+      $found[$id] = [pscustomobject]@{ Id = $id; Uid = (Uid-Of $id); Source = (Prop $e 'source'); Mailbox = (Prop $e 'mailbox')
+                                      Received = $rec; Found = $e.T; Dur = (Prop $e 'duration_s'); Caller = (Prop $e 'caller_number') }
+    }
+    'message skipped at cutover' { $skipped[$id] = $e.T }
+    'delivered' {
+      $attempts.Add([pscustomobject]@{ T = $e.T; Id = $id; Status = (Prop $e 'http_status'); Ms = (Prop $e 'duration_ms'); Attempt = (Prop $e 'attempt'); Outcome = 'delivered'; Err = '' })
+      if (-not $deliv.ContainsKey($id)) { $deliv[$id] = $e.T }
+    }
+    'retry scheduled' { $attempts.Add([pscustomobject]@{ T = $e.T; Id = $id; Status = '(see error)'; Ms = $null; Attempt = (Prop $e 'attempt'); Outcome = 'retry'; Err = (Prop $e 'err') }) }
+    'gave up'         { $attempts.Add([pscustomobject]@{ T = $e.T; Id = $id; Status = '(see error)'; Ms = $null; Attempt = (Prop $e 'attempt'); Outcome = 'GAVE UP'; Err = (Prop $e 'err') }) }
+    'delivery failed' { $attempts.Add([pscustomobject]@{ T = $e.T; Id = $id; Status = (Prop $e 'http_status'); Ms = $null; Attempt = (Prop $e 'attempt'); Outcome = 'FAILED'; Err = (Prop $e 'err') }) }
+  }
+  if ($e.level -in 'ERROR', 'WARN' -and $e.msg -notin 'retry scheduled', 'gave up', 'delivery failed') { $problems.Add($e) }
+}
+
+# ---------- 1. service and polling ----------
+Section '1. Service and polling (gaps = no cycle finished for longer than the limit)'
+$starts = @($events | Where-Object { $_.msg -in 'service started', 'runner stopping' -and (In-Window $_.T) })
+if ($starts.Count) { $starts | ForEach-Object { '  {0}  {1}{2}' -f (Fmt $_.T), $_.msg, $(if ($_.msg -eq 'service started') { "  (version $(Prop $_ 'version'))" } else { '' }) } }
+else { '  No service start or stop in the window.' }
+$beats = @($events | Where-Object { $_.msg -in 'cycle done', 'cycle failed' } | ForEach-Object { $_.T })
+$inBeats = @($beats | Where-Object { In-Window $_ })
+$failBeats = @($events | Where-Object { $_.msg -eq 'cycle failed' -and (In-Window $_.T) } | ForEach-Object { $_.T })
+"  Cycles finished in window: $($inBeats.Count)   (about $([math]::Round(($wTo - $wFrom).TotalSeconds / 30)) expected at one per 30 s)"
+$gaps = New-Object System.Collections.Generic.List[object]
+$edge = @($beats | Where-Object { $_ -le $wFrom } | Select-Object -Last 1)
+$prev = if ($edge.Count) { $edge[0] } else { $wFrom }
+foreach ($t in ($inBeats + @($wTo))) {
+  if (($t - $prev).TotalMinutes -gt $GapMinutes) { $gaps.Add([pscustomobject]@{ From = $prev; To = $t; Len = $t - $prev }) }
+  $prev = $t
+}
+if ($gaps.Count) { '  GAPS:'; $gaps | ForEach-Object { '    {0}  ->  {1}   silent {2}' -f (Fmt $_.From), (Fmt $_.To), (Dur $_.Len) } }
+else { "  No gaps longer than $GapMinutes min: vm-relay polled throughout the window." }
+
+# ---------- 2. errors and warnings ----------
+Section '2. Errors and warnings in the window (grouped)'
+$probIn = @($problems | Where-Object { In-Window $_.T })
+if (-not $probIn.Count) { '  None.' }
+else {
+  $probIn | Group-Object { $m = $_.msg; $err = Prop $_ 'err'; if ($err) { $m + ': ' + ($err -replace '\d{5,}', '#' -replace '\s+', ' ').Substring(0, [Math]::Min(160, ($err -replace '\d{5,}', '#' -replace '\s+', ' ').Length)) } else { $m + ' ' + (Prop $_ 'message') } } |
+    Sort-Object Count -Descending | ForEach-Object {
+      $g = @($_.Group); '  {0,4}x  {1} .. {2}  [{3}] {4}' -f $_.Count, (Fmt $g[0].T), (Fmt $g[-1].T), $g[0].level, $_.Name }
+}
+
+# ---------- 3. voicemails in the window ----------
+Section '3. Voicemails received in the window'
+$msgs = @($found.Values | Where-Object { ($_.Received -and (In-Window $_.Received)) -or (-not $_.Received -and (In-Window $_.Found)) } | Sort-Object Found)
+$bySrc = $msgs | Group-Object Source
+"  Found: $($msgs.Count)   " + (($bySrc | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join '  ')
+$notDel = @($msgs | Where-Object { -not $deliv.ContainsKey($_.Id) })
+"  Delivered: $($msgs.Count - $notDel.Count)   Not delivered (yet): $($notDel.Count)"
+if ($notDel.Count) {
+  '  NOT DELIVERED:'
+  $notDel | ForEach-Object {
+    $last = @($attempts | Where-Object Id -eq $_.Id | Select-Object -Last 1)
+    $why = if ($last.Count) { "$($last[0].Outcome) attempt $($last[0].Attempt): $($last[0].Err)" } else { 'no delivery attempt logged' }
+    '    {0}  uid {1,-9} {2}  -> {3}' -f (Fmt $_.Found), $_.Uid, $_.Source, $why
+  }
+}
+
+# ---------- 4. HTTP status of attempts ----------
+Section '4. Delivery attempts in the window, by result'
+$attIn = @($attempts | Where-Object { In-Window $_.T })
+if (-not $attIn.Count) { '  No delivery attempts in the window.' }
+else {
+  $attIn | Group-Object { if ($_.Outcome -eq 'delivered') { "HTTP $($_.Status) delivered" } else { "$($_.Outcome)" } } | Sort-Object Count -Descending |
+    ForEach-Object { '  {0,5}  {1}' -f $_.Count, $_.Name }
+  $ok = @($attIn | Where-Object { $_.Outcome -eq 'delivered' -and $_.Ms })
+  if ($ok.Count) { $ms = @($ok | ForEach-Object { [double]$_.Ms } | Sort-Object)
+    '  API response time: median {0} ms, slowest {1} ms' -f $ms[[int][math]::Floor(($ms.Count - 1) / 2)], $ms[-1] }
+  $multi = @($attIn | Where-Object { $_.Outcome -eq 'delivered' -and [int]$_.Attempt -gt 1 })
+  if ($multi.Count) { "  Delivered only after retrying: $($multi.Count)" }
+}
+
+# ---------- 5. retries and failures ----------
+Section '5. Retries, give-ups and permanent failures'
+$bad = @($attIn | Where-Object { $_.Outcome -ne 'delivered' })
+if (-not $bad.Count) { '  None: every attempt in the window succeeded first time.' }
+else { $bad | ForEach-Object { '  {0}  {1,-8} attempt {2}  {3}  {4}' -f (Fmt $_.T), $_.Outcome, $_.Attempt, (Uid-Of $_.Id), $_.Err } }
+
+# ---------- 6. delays ----------
+Section "6. Delays (received -> picked up -> delivered); listed if over $SlowMinutes min"
+$timed = @($msgs | Where-Object { $_.Received -and $deliv.ContainsKey($_.Id) } | ForEach-Object {
+  [pscustomobject]@{ M = $_; Pick = ($_.Found - $_.Received); Total = ($deliv[$_.Id] - $_.Received) } })
+if (-not $timed.Count) { '  No delivered voicemails with a received time in the window.' }
+else {
+  $tot = @($timed | ForEach-Object { $_.Total.TotalSeconds } | Sort-Object)
+  '  Received -> delivered: fastest {0}, median {1}, slowest {2}' -f (Dur ([timespan]::FromSeconds($tot[0]))), (Dur ([timespan]::FromSeconds($tot[[int][math]::Floor(($tot.Count - 1) / 2)]))), (Dur ([timespan]::FromSeconds($tot[-1])))
+  $slow = @($timed | Where-Object { $_.Total.TotalMinutes -gt $SlowMinutes })
+  if ($slow.Count) {
+    "  SLOW ($($slow.Count)):"
+    $slow | ForEach-Object { '    uid {0,-9} received {1}  picked up +{2}  delivered +{3}' -f $_.M.Uid, (Fmt $_.M.Received), (Dur $_.Pick), (Dur $_.Total) }
+  } else { "  None slower than $SlowMinutes min." }
+}
+
+# ---------- 7. hour by hour ----------
+Section '7. Hour by hour (local time)'
+'  Hour            received  delivered  retries/fails  cycles  failed cycles'
+$h = [datetimeoffset]::new($wFrom.LocalDateTime.Date.AddHours($wFrom.LocalDateTime.Hour))
+while ($h -lt $wTo) {
+  $e2 = $h.AddHours(1)
+  $rc = @($msgs | Where-Object { $t = if ($_.Received) { $_.Received } else { $_.Found }; $t -ge $h -and $t -lt $e2 }).Count
+  $dc = @($deliv.Values | Where-Object { $_ -ge $h -and $_ -lt $e2 }).Count
+  $fc = @($attIn | Where-Object { $_.Outcome -ne 'delivered' -and $_.T -ge $h -and $_.T -lt $e2 }).Count
+  $cc = @($inBeats | Where-Object { $_ -ge $h -and $_ -lt $e2 }).Count
+  $xc = @($failBeats | Where-Object { $_ -ge $h -and $_ -lt $e2 }).Count
+  $note = @()
+  if ($cc -lt 100 -and $e2 -le $wTo) { $note += 'fewer cycles than expected (~120)' }
+  if ($xc -gt 0) { $note += 'mailbox or API errors: see section 2' }
+  '  {0}   {1,8}  {2,9}  {3,13}  {4,6}  {5,13}{6}' -f $h.LocalDateTime.ToString('MM-dd HH:00'), $rc, $dc, $fc, $cc, $xc, $(if ($note) { '   <- ' + ($note -join '; ') } else { '' })
+  $h = $e2
+}
+
+# ---------- 8. mailbox cross-check ----------
+Section '8. Voicemail Pro cross-check (read-only): every voicemail in the mailbox vs vm-relay'
+if ($NoMailbox) { '  Skipped (-NoMailbox).'; return }
+if (-not (Test-Path $EnvPath)) { "  $EnvPath not found; skipped."; return }
+$cfg = @{}
+Get-Content $EnvPath | Where-Object { $_ -match '^\s*([A-Z_]+)\s*=(.*)$' } | ForEach-Object { $cfg[$matches[1]] = ($matches[2] -replace '\s+#.*$', '').Trim() }
+$imapHost = $cfg['IMAP_HOST']; $port = if ($cfg['IMAP_PORT']) { [int]$cfg['IMAP_PORT'] } else { 993 }
+$name = if ($cfg['IMAP_SERVER_NAME']) { $cfg['IMAP_SERVER_NAME'] } else { $imapHost }
+$caFile = $cfg['IMAP_CA_FILE']
+$script:ca = if ($caFile -and $caFile -ne 'system' -and (Test-Path $caFile)) { New-Object Security.Cryptography.X509Certificates.X509Certificate2 $caFile } else { $null }
+$validate = [Net.Security.RemoteCertificateValidationCallback]{
+  param($s, $cert, $chain, $errors)
+  if ($errors -eq 'None') { return $true }
+  if ($script:ca -and $errors -eq 'RemoteCertificateChainErrors') {
+    $c = New-Object Security.Cryptography.X509Certificates.X509Chain
+    $c.ChainPolicy.RevocationMode = 'NoCheck'; $c.ChainPolicy.VerificationFlags = 'AllowUnknownCertificateAuthority'
+    [void]$c.ChainPolicy.ExtraStore.Add($script:ca)
+    if ($c.Build([Security.Cryptography.X509Certificates.X509Certificate2]$cert)) { return ($c.ChainElements[$c.ChainElements.Count - 1].Certificate.Thumbprint -eq $script:ca.Thumbprint) }
+  }
+  return $false
+}
+$tcp = $null; $ssl = $null; $mail = @()
+try {
+  $tcp = New-Object Net.Sockets.TcpClient($imapHost, $port)
+  $ssl = New-Object Net.Security.SslStream($tcp.GetStream(), $false, $validate)
+  $ssl.AuthenticateAsClient($name)
+  $script:r = New-Object IO.StreamReader($ssl)
+  $script:w = New-Object IO.StreamWriter($ssl); $script:w.NewLine = "`r`n"; $script:w.AutoFlush = $true
+  function Send-Imap($tag, $cmd) {
+    $script:w.WriteLine("$tag $cmd"); $out = New-Object System.Collections.Generic.List[string]
+    while ($null -ne ($l = $script:r.ReadLine())) { $out.Add($l); if ($l.StartsWith("$tag ")) { break } }
+    if (-not $out[$out.Count - 1].StartsWith("$tag OK")) { throw "IMAP $($cmd.Split(' ')[0]) failed: $($out[$out.Count - 1])" }
+    $out
+  }
+  function Format-ImapString($v) { '"' + ($v -replace '\\', '\\' -replace '"', '\"') + '"' }
+  [void]$script:r.ReadLine()
+  [void](Send-Imap a1 ('LOGIN ' + (Format-ImapString $cfg['IMAP_USER']) + ' ' + (Format-ImapString $cfg['IMAP_PASSWORD'])))
+  [void](Send-Imap a2 'EXAMINE INBOX')
+  foreach ($l in (Send-Imap a3 'UID FETCH 1:* (UID INTERNALDATE FLAGS)')) {
+    if ($l -notmatch '^\* \d+ FETCH') { continue }
+    if ($l -notmatch 'UID (\d+)') { continue }; $uid = $matches[1]
+    if ($l -notmatch 'INTERNALDATE "([^"]+)"') { continue }
+    $d = $matches[1].Trim() -replace '([+-]\d\d)(\d\d)$', '$1:$2'
+    $t = [datetimeoffset]::ParseExact($d, 'd-MMM-yyyy HH:mm:ss zzz', $inv)
+    $mail += [pscustomobject]@{ Uid = $uid; T = $t; Deleted = ($l -match '\\Deleted'); Seen = ($l -match '\\Seen') }
+  }
+  [void](Send-Imap a4 'LOGOUT')
+} catch {
+  "  Could not read the mailbox: $($_.Exception.Message)"; return
+} finally {
+  if ($ssl) { $ssl.Dispose() }; if ($tcp) { $tcp.Dispose() }
+}
+$label = $cfg['MAILBOX_LABEL']
+$avayaIds = @{}
+foreach ($k in @($found.Keys) + @($skipped.Keys)) { if ($k -like "avaya:*:${label}:*") { $avayaIds[(Uid-Of $k)] = $k } }
+$inMail = @($mail | Where-Object { In-Window $_.T } | Sort-Object T)
+$mailOld = if ($mail.Count) { ($mail | Sort-Object T | Select-Object -First 1).T } else { $null }
+"  Mailbox $($cfg['IMAP_USER']) on $imapHost holds $($mail.Count) voicemail(s) (incl. deleted, not yet purged); oldest $(Fmt $mailOld)."
+if ($mailOld -and $mailOld -gt $wFrom) { "  NOTE: voicemails before $(Fmt $mailOld) were already purged by Voicemail Pro and cannot be cross-checked." }
+"  Received in the window: $($inMail.Count)   (deleted since: $(@($inMail | Where-Object Deleted).Count))"
+$missing = @($inMail | Where-Object { -not $avayaIds.ContainsKey($_.Uid) })
+if ($missing.Count) {
+  "  MISSING from vm-relay's log ($($missing.Count)) - in Voicemail Pro but never picked up:"
+  $missing | ForEach-Object { '    uid {0,-9} received {1}{2}' -f $_.Uid, (Fmt $_.T), $(if ($_.Deleted) { '  (deleted in Avaya)' } else { '' }) }
+  '  (Very recent ones may simply be waiting for the next 30-second cycle.)'
+} else { '  Every voicemail Voicemail Pro received in the window was picked up by vm-relay.' }
+$notSent = @($inMail | Where-Object { $avayaIds.ContainsKey($_.Uid) -and -not $deliv.ContainsKey($avayaIds[$_.Uid]) -and -not $skipped.ContainsKey($avayaIds[$_.Uid]) })
+if ($notSent.Count) { "  Picked up but not delivered: $($notSent.Count) (see section 3)." }
