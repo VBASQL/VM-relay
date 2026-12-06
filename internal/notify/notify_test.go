@@ -229,6 +229,7 @@ func TestHeldAlertIsMailedOnlyOnceItHasLasted(t *testing.T) {
 	for m := 0; m <= 3; m++ {
 		now = start.Add(time.Duration(m) * time.Minute)
 		a.NotifyHeld("source-down:avaya", "warn", "Avaya is not answering", start, hold)
+		a.Wait() // a background send reads the clock: let it finish before moving time
 	}
 	if n := sent(); n != 0 {
 		t.Fatalf("e-mails for a 3-minute drop = %d, want 0", n)
@@ -239,6 +240,7 @@ func TestHeldAlertIsMailedOnlyOnceItHasLasted(t *testing.T) {
 	for m := 0; m <= 45; m++ {
 		now = second.Add(time.Duration(m) * time.Minute)
 		a.NotifyHeld("source-down:avaya", "warn", "Avaya is not answering", second, hold)
+		a.Wait()
 	}
 	if n := sent(); n != 1 {
 		t.Fatalf("e-mails for one lasting outage = %d, want 1", n)
