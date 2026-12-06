@@ -26,10 +26,20 @@ func newSessionStore() *sessionStore {
 	return &sessionStore{sessions: map[string]time.Time{}}
 }
 
+// create issues a new session. It first drops every expired one: an expired
+// token is otherwise only removed when a browser presents it again, and the
+// tray (whose cookie jar forgets the cookie at expiry) never does, so the map
+// would grow by a couple of entries a day for as long as the service runs.
 func (s *sessionStore) create() string {
 	tok := randomToken()
+	now := time.Now()
 	s.mu.Lock()
-	s.sessions[tok] = time.Now().Add(sessionTTL)
+	for t, exp := range s.sessions {
+		if now.After(exp) {
+			delete(s.sessions, t)
+		}
+	}
+	s.sessions[tok] = now.Add(sessionTTL)
 	s.mu.Unlock()
 	return tok
 }
