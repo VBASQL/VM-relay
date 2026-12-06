@@ -170,6 +170,9 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `UI_PASSWORD` | *(empty)* | Password for the UI |
 | `ALERT_NO_SUCCESS_MINUTES` | `15` | Alert when nothing has succeeded for this long |
 | `ALERT_BACKLOG_COUNT` | `25` | Alert when this many voicemails are waiting to be delivered |
+| `ALERT_MEMORY_MB` | `400` | Alert when vm-relay's own memory passes this (normal is about 75 MB) |
+| `ALERT_HANDLES` | `3000` | Alert when vm-relay's own open handles pass this (normal is about 300) |
+| `ALERT_EMAIL_SCOPE` | `system` | `system`: e-mail only vm-relay or PC trouble. `all`: also Avaya, PortaSwitch and API problems |
 | `ALERT_SMTP_HOST` | *(empty)* | SMTP server for e-mail alerts; empty turns them off |
 | `ALERT_SMTP_PORT` | `587` | `587` (STARTTLS) or `465` (TLS). A server without TLS is refused unless it is on this PC |
 | `ALERT_SMTP_USER` / `ALERT_SMTP_PASSWORD` | *(empty)* | Login for the SMTP server, if it needs one |
@@ -223,9 +226,18 @@ Three things keep the relay going without anyone watching:
 
 ### E-mail alerts
 
-With `ALERT_SMTP_HOST` set, every alert that appears as a banner in the UI is also e-mailed once when it starts (at most one e-mail per alert every 30 minutes): a backlog building up (`ALERT_BACKLOG_COUNT`), nothing delivered for `ALERT_NO_SUCCESS_MINUTES`, the API rejecting the token, a mailbox login refused, failed or unreadable voicemails, low disk space, a rebuilt mailbox, and a stalled cycle just before the service restarts itself. Send a test with `vm-relay test-email`.
+With `ALERT_SMTP_HOST` set, vm-relay e-mails you when **it or the PC it runs on** is in trouble, once when the problem starts (at most one e-mail per alert every 30 minutes):
 
-E-mail comes from the service itself, so it cannot report the PC being off or frozen.
+| E-mailed (`ALERT_EMAIL_SCOPE=system`, the default) | When |
+| --- | --- |
+| Stalled | A cycle made no progress for 10 minutes; sent just before the service restarts itself |
+| Resources building up | vm-relay's own memory is over `ALERT_MEMORY_MB`, or its open handles over `ALERT_HANDLES` (checked every minute) |
+| Low disk space | Free space is under `DISK_MIN_FREE_GB` |
+| Undelivered audio over the cap | Stored audio that cannot be deleted exceeds `AUDIO_MAX_MB` |
+
+Problems with Avaya, PortaSwitch or the receiving API (a login refused, the token rejected, a backlog, nothing delivered, failed or unreadable voicemails, a rebuilt mailbox) show as banners in the UI and in the logs, and are **not** e-mailed unless `ALERT_EMAIL_SCOPE=all`.
+
+Send a test with `vm-relay test-email`. E-mail comes from the service itself, so it cannot report the PC being off or frozen.
 
 vm-relay is built to run unattended:
 

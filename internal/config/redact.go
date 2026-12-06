@@ -61,7 +61,16 @@ func (c *Config) Redacted() []Setting {
 		{Key: "ALERT_NO_SUCCESS_MINUTES", Value: fmt.Sprint(int(c.AlertNoSuccess.Minutes()))},
 		{Key: "LOG_LEVEL", Value: c.Log.Level},
 	}
-	out = append(out, Setting{Key: "ALERT_BACKLOG_COUNT", Value: fmt.Sprint(c.BacklogCount)})
+	scope := "system"
+	if c.EmailAll {
+		scope = "all"
+	}
+	out = append(out,
+		Setting{Key: "ALERT_BACKLOG_COUNT", Value: fmt.Sprint(c.BacklogCount)},
+		Setting{Key: "ALERT_MEMORY_MB", Value: fmt.Sprint(c.MemoryLimitMB)},
+		Setting{Key: "ALERT_HANDLES", Value: fmt.Sprint(c.HandleLimit)},
+		Setting{Key: "ALERT_EMAIL_SCOPE", Value: scope},
+	)
 	if c.SMTP.Enabled() {
 		out = append(out,
 			Setting{Key: "ALERT_SMTP_HOST", Value: c.SMTP.Host},

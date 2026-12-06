@@ -35,6 +35,9 @@ type Config struct {
 	MarkRead        bool // MARK_READ_AFTER_DELIVERY
 	AlertNoSuccess  time.Duration
 	BacklogCount    int  // ALERT_BACKLOG_COUNT
+	MemoryLimitMB   int  // ALERT_MEMORY_MB: vm-relay's own memory
+	HandleLimit     int  // ALERT_HANDLES: vm-relay's own open handles
+	EmailAll        bool // ALERT_EMAIL_SCOPE=all; default false = system alerts only
 	SMTP            SMTP // e-mail alerts; off unless ALERT_SMTP_HOST is set
 	DataDir         string
 	AudioDir        string
@@ -226,6 +229,15 @@ func Load(path string) (*Config, error) {
 	cfg.DiskMinFreeGB = int64(v.intRange("DISK_MIN_FREE_GB", 5, 0, 1<<20))
 	cfg.AlertNoSuccess = time.Duration(v.intRange("ALERT_NO_SUCCESS_MINUTES", 15, 1, 10080)) * time.Minute
 	cfg.BacklogCount = v.intRange("ALERT_BACKLOG_COUNT", 25, 1, 100000)
+	cfg.MemoryLimitMB = v.intRange("ALERT_MEMORY_MB", 400, 50, 1<<20)
+	cfg.HandleLimit = v.intRange("ALERT_HANDLES", 3000, 100, 1<<24)
+	switch scope := strings.ToLower(v.str("ALERT_EMAIL_SCOPE", "system")); scope {
+	case "system":
+	case "all":
+		cfg.EmailAll = true
+	default:
+		v.errf("ALERT_EMAIL_SCOPE must be system or all (got %q)", scope)
+	}
 	cfg.SMTP = v.smtp()
 
 	cfg.UI = UI{

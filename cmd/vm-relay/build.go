@@ -16,6 +16,7 @@ import (
 	"github.com/vbasql/vm-relay/internal/notify"
 	"github.com/vbasql/vm-relay/internal/outbox"
 	"github.com/vbasql/vm-relay/internal/porta"
+	"github.com/vbasql/vm-relay/internal/selfstat"
 	"github.com/vbasql/vm-relay/internal/sender"
 	"github.com/vbasql/vm-relay/internal/storage"
 	"github.com/vbasql/vm-relay/internal/web"
@@ -32,6 +33,8 @@ const (
 	// exitStalled is the exit code after a stall, so the cause shows in the
 	// Windows event log entry for the service failure.
 	exitStalled = 3
+	// goroutineLimit is far above the dozen or so a healthy service runs.
+	goroutineLimit = 500
 )
 
 // application holds the wired components and knows how to close them.
@@ -118,7 +121,9 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 		} else {
 			logger.Warn("alert raised", "alert", a.Key, "message", a.Message)
 		}
-		if mailer != nil {
+		// By default only alerts about vm-relay itself or this PC are e-mailed;
+		// Avaya, PortaSwitch and API trouble stays in the UI and the logs.
+		if mailer != nil && (cfg.EmailAll || app.IsSystemAlert(a.Key)) {
 			mailer.Notify(a.Key, string(a.Level), a.Message)
 		}
 	})
@@ -158,6 +163,7 @@ func (a *application) run(ctx context.Context) error {
 		"porta_enabled", a.cfg.Porta.Enabled(), "porta_mailbox", a.cfg.Porta.Label)
 	// A cycle stuck for stallLimit cannot be recovered from inside: exit, and
 	// Windows restarts the service after a minute (restart-on-failure).
+	go a.watchResources(ctx)
 	a.runner.WatchStalls(stallLimit, func(stalled time.Duration) {
 		if a.mailer != nil {
 			// Sent before exiting, with its own time limit: the cycle is stuck, not us.
@@ -174,6 +180,26 @@ func (a *application) run(ctx context.Context) error {
 	})
 	a.runner.Run(ctx)
 	return nil
+}
+
+// watchResources checks once a minute whether vm-relay's own memory, handles or
+// goroutines are building up, and raises (or clears) the resources alert.
+func (a *application) watchResources(ctx context.Context) {
+	lim := app.ResourceLimits{
+		PrivateBytes: int64(a.cfg.MemoryLimitMB) << 20,
+		Handles:      a.cfg.HandleLimit,
+		Goroutines:   goroutineLimit,
+	}
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			app.CheckResources(a.alerts, selfstat.Read(), lim)
+		}
+	}
 }
 
 // settingsFrom maps the validated config onto the app's minimal Settings.
