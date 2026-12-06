@@ -63,7 +63,7 @@ function Uid-Of([string]$id) { $i = $id.LastIndexOf(':'); if ($i -lt 0) { return
 
 # ---------- read logs (current + rotated .gz) ----------
 if (-not (Test-Path $LogDir)) { throw "Log folder $LogDir not found (run as Administrator on the vm-relay PC)." }
-$files = Get-ChildItem $LogDir -Filter 'vm-relay*.log*' | Sort-Object LastWriteTime
+$files = @(Get-ChildItem $LogDir -Filter 'vm-relay*.log*' | Sort-Object LastWriteTime)   # @(): one file is still a list
 $events = New-Object System.Collections.Generic.List[object]
 $pad = [timespan]::FromDays(1)   # read a day either side, to link messages across the window edges
 foreach ($f in $files) {
