@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -244,5 +245,87 @@ func TestMarkReadSetsSeenOnlyOnGivenUIDs(t *testing.T) {
 		if strings.Contains(commands, forbidden) {
 			t.Errorf("client issued %q:\n%s", strings.TrimSpace(forbidden), commands)
 		}
+	}
+}
+
+// A server that accepts the connection but never answers (no TLS handshake, no
+// greeting) must not hang the poller: this is what stopped vm-relay silently on
+// 2026-12-05 02:14 until the PC was reset 36 hours later.
+func TestSnapshotTimesOutWhenServerNeverAnswers(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	var held []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c) // accept, then say nothing
+			mu.Unlock()
+		}
+	}()
+	defer func() {
+		mu.Lock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	}()
+
+	host, portStr, _ := net.SplitHostPort(l.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	// The production dialer (no WithDialer), with a short timeout.
+	src, err := NewIMAPSource(
+		config.IMAP{Host: host, Port: port, User: "u", Password: "p", Timeout: 2 * time.Second},
+		testLogger(), WithTLSConfig(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // test server, never reached
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := src.Snapshot(context.Background()); done <- err }()
+	select {
+	case err := <-done:
+		if !apperr.Is(err, apperr.Retryable) {
+			t.Errorf("err = %v, want a Retryable connect error", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Snapshot is still waiting 15 s after a 2 s timeout: a silent server hangs the poller forever")
+	}
+}
+
+// The snapshot's connection is often dead by the time voicemails have been sent
+// (go-imap drops an idle connection after Timeout). MarkRead must reconnect.
+func TestMarkReadReconnectsWhenTheConnectionDied(t *testing.T) {
+	addr, stop := startServer(t)
+	defer stop()
+	src, err := NewIMAPSource(
+		config.IMAP{Host: "127.0.0.1", Port: 143, User: "username", Password: "password", Timeout: 5 * time.Second},
+		testLogger(), WithDialer(func(string, *tls.Config) (*client.Client, error) { return client.Dial(addr) }), WithTLSConfig(&tls.Config{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close() }()
+	ctx := context.Background()
+	snap, err := src.Snapshot(ctx)
+	if err != nil || len(snap.UIDs) == 0 {
+		t.Fatalf("Snapshot: %v (%d uids)", err, len(snap.UIDs))
+	}
+	uid := snap.UIDs[len(snap.UIDs)-1]
+
+	_ = src.c.Terminate() // the connection dies while voicemails are being sent
+
+	if err := src.MarkRead(ctx, snap.UIDValidity, []uint32{uid}); err != nil {
+		t.Fatalf("MarkRead on a dead connection: %v (want a reconnect and success)", err)
+	}
+	if !seenFlags(t, addr)[uid] {
+		t.Errorf("uid %d not marked read after the reconnect", uid)
 	}
 }

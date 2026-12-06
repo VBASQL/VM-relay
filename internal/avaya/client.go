@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/emersion/go-imap"
 	"github.com/emersion/go-imap/client"
@@ -53,11 +55,32 @@ func WithTLSConfig(tc *tls.Config) Option { return func(s *IMAPSource) { s.tls =
 // cannot be disabled. RequireRuntime checks the certificate is present before
 // `check`/`run`/the service start.
 func NewIMAPSource(cfg config.IMAP, log *slog.Logger, opts ...Option) (*IMAPSource, error) {
-	s := &IMAPSource{cfg: cfg, log: log, dial: client.DialTLS}
+	s := &IMAPSource{cfg: cfg, log: log, dial: dialWithTimeout(cfg.Timeout)}
 	for _, o := range opts {
 		o(s)
 	}
 	return s, nil
+}
+
+// defaultConnectTimeout applies when the config carries no timeout.
+const defaultConnectTimeout = 30 * time.Second
+
+// dialWithTimeout returns the production dialer: TCP connect, TLS handshake and
+// the server greeting must all finish within timeout.
+//
+// Why not client.DialTLS: it dials with no timeout at all, so a server that
+// accepts the connection and then says nothing (Voicemail Pro busy or hung)
+// blocks the handshake forever. The cycle never returns, nothing is logged and
+// no alert can fire. That stopped vm-relay from 2026-12-05 02:14 until the PC
+// was reset 36 hours later. With a net.Dialer that has a Timeout, go-imap also
+// puts that deadline on the handshake and greeting.
+func dialWithTimeout(timeout time.Duration) dialer {
+	if timeout <= 0 {
+		timeout = defaultConnectTimeout
+	}
+	return func(addr string, tc *tls.Config) (*client.Client, error) {
+		return client.DialWithDialerTLS(&net.Dialer{Timeout: timeout}, addr, tc)
+	}
 }
 
 // ensureTLS builds the TLS config once, loading the CA file. Called on connect.
@@ -202,7 +225,17 @@ func (s *IMAPSource) MarkRead(ctx context.Context, validity uint32, uids []uint3
 	s.selected = false
 	status, err := s.c.Select(mailboxName, false)
 	if err != nil {
-		return apperr.New(apperr.Retryable, op, fmt.Errorf("SELECT %s: %w", mailboxName, err))
+		// The connection from this cycle's snapshot is often dead by now: go-imap
+		// drops an idle connection after Timeout, and sending voicemails between
+		// the snapshot and this call can take longer. Reconnect once and retry.
+		s.closeLocked()
+		if cerr := s.connectLocked(ctx); cerr != nil {
+			return cerr
+		}
+		status, err = s.c.Select(mailboxName, false)
+		if err != nil {
+			return apperr.New(apperr.Retryable, op, fmt.Errorf("SELECT %s: %w", mailboxName, err))
+		}
 	}
 	if status.UidValidity != validity {
 		return apperr.New(apperr.Integrity, op, fmt.Errorf(
@@ -270,6 +303,9 @@ func (s *IMAPSource) closeLocked() {
 	if err := s.c.Logout(); err != nil {
 		s.log.Debug("imap logout error", "err", err.Error())
 	}
+	// Close the socket whatever LOGOUT did: a server that never answers with
+	// BYE would otherwise leave it open until the garbage collector finds it.
+	_ = s.c.Terminate()
 	s.c = nil
 	s.selected = false
 }

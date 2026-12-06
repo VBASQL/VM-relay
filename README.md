@@ -209,6 +209,12 @@ Service control: `Start-Service vm-relay`, `Stop-Service vm-relay`, `Restart-Ser
 
 ## Staying running
 
+Three things keep the relay going without anyone watching:
+
+- **Every network call has a time limit** (30 s by default, `API_TIMEOUT_SECONDS`), including connecting to Voicemail Pro: TCP connect, TLS handshake and the server's greeting.
+- **A watchdog** restarts the service if a cycle makes no progress for 10 minutes, whatever the cause. It cannot help if the whole PC is frozen or off; that needs a check from outside the PC.
+- **Windows restarts the service** a minute after it exits unexpectedly.
+
 vm-relay is built to run unattended:
 
 - It installs as a **Windows service** that **starts automatically at boot** and is
@@ -269,6 +275,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 | `check` Porta: `Server.Session.auth_failed` although the password is right | `PORTA_URL` points at the admin address (port 443), which only accepts admin logins | Use the account port, e.g. `https://mybilling.telinta.com:8445` |
 | Log: `porta: download marked the voicemail heard; set back to unheard` | The server marks messages heard on download | Informational; the message light was restored |
 | Banner: voicemail(s) could not be read | A message in a mailbox has no usable audio (e.g. a format vm-relay cannot convert) | It is logged once and retried hourly, not every cycle; the banner clears when it reads fine or is deleted from the mailbox |
+| Log: `cycle stalled: no progress; restarting the service` | A cycle made no progress for 10 minutes (a network call that never returned) | The service exits (code 3) and Windows restarts it after a minute; voicemails waiting in the mailbox are then picked up. If it repeats, check the Avaya / Voicemail Pro server |
 | Banner: low disk space | Less than `DISK_MIN_FREE_GB` free | Free space on the PC, or lower `AUDIO_MAX_MB` / `AUDIO_KEEP_DAYS` |
 
 ---

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/vbasql/vm-relay/internal/app"
 	"github.com/vbasql/vm-relay/internal/avaya"
@@ -21,6 +22,16 @@ import (
 )
 
 const serviceName = "vm-relay"
+
+const (
+	// stallLimit is how long a cycle may make no progress before the service
+	// restarts itself. Every step of a healthy cycle finishes well within a
+	// minute (network timeouts are 30 s, the send throttle waits at most 60 s).
+	stallLimit = 10 * time.Minute
+	// exitStalled is the exit code after a stall, so the cause shows in the
+	// Windows event log entry for the service failure.
+	exitStalled = 3
+)
 
 // application holds the wired components and knows how to close them.
 type application struct {
@@ -134,6 +145,12 @@ func (a *application) run(ctx context.Context) error {
 	a.logger.Info("service started", "version", version, "env", a.cfg.EnvPath,
 		"send_enabled", a.cfg.SendEnabled, "mailbox", a.cfg.MailboxLabel,
 		"porta_enabled", a.cfg.Porta.Enabled(), "porta_mailbox", a.cfg.Porta.Label)
+	// A cycle stuck for stallLimit cannot be recovered from inside: exit, and
+	// Windows restarts the service after a minute (restart-on-failure).
+	a.runner.WatchStalls(stallLimit, func(time.Duration) {
+		a.Close() // flush and close the log before exiting
+		os.Exit(exitStalled)
+	})
 	a.runner.Run(ctx)
 	return nil
 }
