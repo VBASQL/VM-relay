@@ -166,3 +166,48 @@ func TestBacklogAlertRaisedAndCleared(t *testing.T) {
 		t.Error("backlog alert should clear once fewer than 3 are waiting")
 	}
 }
+
+func TestSourceNotAnsweringRaisesItsOwnAlertUntilItIsBack(t *testing.T) {
+	ts := newTwoSources(t)
+	down := SourceDownAlertKey(SourcePorta)
+	ts.porta.snapErr = apperr.New(apperr.Retryable, "porta", errors.New("dial timeout"))
+
+	_ = ts.relay.RunCycle(context.Background(), 1)
+	if !ts.alerts.Has(down) {
+		t.Fatal("expected the PortaSwitch not-answering alert")
+	}
+	if ts.alerts.Has(SourceDownAlertKey(SourceAvaya)) || ts.alerts.Has(SourceAuthAlertKey(SourcePorta)) {
+		t.Error("only the failing source's not-answering alert should be raised")
+	}
+	if !IsOutageAlert(down) || IsSystemAlert(down) {
+		t.Error("a source not answering is an outage, not a system alert")
+	}
+
+	// It answers but refuses the login: the login alert replaces it.
+	ts.porta.snapErr = apperr.New(apperr.Auth, "porta.login", errors.New("auth_failed"))
+	_ = ts.relay.RunCycle(context.Background(), 2)
+	if ts.alerts.Has(down) || !ts.alerts.Has(SourceAuthAlertKey(SourcePorta)) {
+		t.Error("a refused login should replace the not-answering alert")
+	}
+
+	ts.porta.snapErr = nil
+	if err := ts.relay.RunCycle(context.Background(), 3); err != nil {
+		t.Fatalf("RunCycle after recovery: %v", err)
+	}
+	if len(ts.alerts.Active()) != 0 {
+		t.Errorf("alerts after recovery = %+v, want none", ts.alerts.Active())
+	}
+}
+
+func TestOutageAlertsAreClassified(t *testing.T) {
+	for _, key := range []string{AlertKeyAuth, AlertKeyNoSuccess, SourceAuthAlertKey(SourceAvaya), SourceDownAlertKey(SourceAvaya)} {
+		if !IsOutageAlert(key) {
+			t.Errorf("%s should be an outage alert", key)
+		}
+	}
+	for _, key := range []string{AlertKeyBacklog, AlertKeyFailed, AlertKeyUnreadable, AlertKeyUIDValidity, AlertKeyStalled, AlertKeyLowDisk} {
+		if IsOutageAlert(key) {
+			t.Errorf("%s should not be an outage alert", key)
+		}
+	}
+}

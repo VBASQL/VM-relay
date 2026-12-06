@@ -210,3 +210,65 @@ func TestAlerterFailureDoesNotPanicOrBlock(t *testing.T) {
 	a.Notify("k", "warn", "m")
 	a.Wait()
 }
+
+func TestHeldAlertIsMailedOnlyOnceItHasLasted(t *testing.T) {
+	rec := &recordSender{}
+	a := NewAlerter(rec, slog.New(slog.NewTextHandler(io.Discard, nil)), "hf-main", "v1", "u")
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	now := start
+	a.now = func() time.Time { return now }
+	hold := 10 * time.Minute
+	sent := func() int {
+		a.Wait()
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return len(rec.subj)
+	}
+
+	// A flicker: down for 3 minutes, then back. Nothing is sent.
+	for m := 0; m <= 3; m++ {
+		now = start.Add(time.Duration(m) * time.Minute)
+		a.NotifyHeld("source-down:avaya", "warn", "Avaya is not answering", start, hold)
+	}
+	if n := sent(); n != 0 {
+		t.Fatalf("e-mails for a 3-minute drop = %d, want 0", n)
+	}
+
+	// A new outage that lasts: one e-mail at 10 minutes, none after.
+	second := start.Add(20 * time.Minute)
+	for m := 0; m <= 45; m++ {
+		now = second.Add(time.Duration(m) * time.Minute)
+		a.NotifyHeld("source-down:avaya", "warn", "Avaya is not answering", second, hold)
+	}
+	if n := sent(); n != 1 {
+		t.Fatalf("e-mails for one lasting outage = %d, want 1", n)
+	}
+	rec.mu.Lock()
+	subj := rec.subj[0]
+	rec.mu.Unlock()
+	if !strings.Contains(subj, "Avaya is not answering (This has lasted 10 minutes so far.)") {
+		t.Errorf("subject = %q", subj)
+	}
+
+	// It recovers and fails again later: a second e-mail, after its own hold.
+	third := second.Add(2 * time.Hour)
+	now = third.Add(11 * time.Minute)
+	a.NotifyHeld("source-down:avaya", "warn", "Avaya is not answering", third, hold)
+	if n := sent(); n != 2 {
+		t.Errorf("e-mails after a second outage = %d, want 2", n)
+	}
+}
+
+func TestPlainRelayNeedsTheSetting(t *testing.T) {
+	relay := config.SMTP{Host: "mail.example.net", Port: 2525}
+	if plainAllowed(relay) {
+		t.Error("an unencrypted server on another host must be refused by default")
+	}
+	relay.AllowPlain = true
+	if !plainAllowed(relay) {
+		t.Error("ALERT_SMTP_ALLOW_PLAIN should allow it")
+	}
+	if !plainAllowed(config.SMTP{Host: "127.0.0.1"}) {
+		t.Error("a relay on this machine needs no setting")
+	}
+}

@@ -121,8 +121,9 @@ func buildApp(cfg *config.Config, opts buildOptions) (*application, error) {
 		} else {
 			logger.Warn("alert raised", "alert", a.Key, "message", a.Message)
 		}
-		// By default only alerts about vm-relay itself or this PC are e-mailed;
-		// Avaya, PortaSwitch and API trouble stays in the UI and the logs.
+		// Alerts about vm-relay itself or this PC are e-mailed as they are
+		// raised. Outages are e-mailed by mailOutages once they have lasted;
+		// everything else stays in the UI and the logs unless the scope is all.
 		if mailer != nil && (cfg.EmailAll || app.IsSystemAlert(a.Key)) {
 			mailer.Notify(a.Key, string(a.Level), a.Message)
 		}
@@ -183,7 +184,8 @@ func (a *application) run(ctx context.Context) error {
 }
 
 // watchResources checks once a minute whether vm-relay's own memory, handles or
-// goroutines are building up, and raises (or clears) the resources alert.
+// goroutines are building up, and raises (or clears) the resources alert. The
+// same tick e-mails outages that have lasted.
 func (a *application) watchResources(ctx context.Context) {
 	lim := app.ResourceLimits{
 		PrivateBytes: int64(a.cfg.MemoryLimitMB) << 20,
@@ -198,7 +200,27 @@ func (a *application) watchResources(ctx context.Context) {
 			return
 		case <-t.C:
 			app.CheckResources(a.alerts, selfstat.Read(), lim)
+			a.mailOutages()
 		}
+	}
+}
+
+// mailOutages e-mails each Avaya, PortaSwitch or API outage that is still
+// active after ALERT_EMAIL_AFTER_MINUTES, once per outage, so a brief drop
+// sends nothing. With the scope "all" they were already e-mailed when raised.
+func (a *application) mailOutages() {
+	if a.mailer == nil || !a.cfg.EmailOutages {
+		return
+	}
+	for _, al := range a.alerts.Active() {
+		if !app.IsOutageAlert(al.Key) {
+			continue
+		}
+		hold := a.cfg.EmailAfter
+		if al.Key == app.AlertKeyNoSuccess {
+			hold = 0 // raised only after ALERT_NO_SUCCESS_MINUTES: it has lasted already
+		}
+		a.mailer.NotifyHeld(al.Key, string(al.Level), al.Message, al.Since, hold)
 	}
 }
 

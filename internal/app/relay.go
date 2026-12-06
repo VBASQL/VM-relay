@@ -186,11 +186,12 @@ func joinErrs(errs []error) error {
 }
 
 // poll takes one source's snapshot and checks its baseline. A refused login
-// raises that source's own alert; any failure is returned wrapped with the
-// source and label, for the Runner to log once.
+// raises that source's login alert and any other failure its not-answering
+// alert, each cleared by the next good snapshot; the failure is returned
+// wrapped with the source and label, for the Runner to log once.
 func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (polled, error) {
 	log := cycleLog.With("source", string(src.Kind), "mailbox", src.Label)
-	authKey := SourceAuthAlertKey(src.Kind)
+	authKey, downKey := SourceAuthAlertKey(src.Kind), SourceDownAlertKey(src.Kind)
 
 	r.touch()
 	snap, err := src.Mail.Snapshot(ctx)
@@ -198,14 +199,21 @@ func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (po
 	if err != nil {
 		// Auth means every attempt will fail the same way until the credential
 		// is fixed: alert, so it is not only in the log.
-		if apperr.Is(err, apperr.Auth) {
+		switch {
+		case apperr.Is(err, apperr.Auth):
+			r.alerts.Clear(downKey) // it answered; the login is the problem
 			r.alerts.Raise(authKey, AlertError, fmt.Sprintf(
 				"%s login refused for mailbox %s: its voicemails are not being collected. Fix the credentials in .env.",
+				src.Kind.Display(), src.Label))
+		case ctx.Err() == nil: // not our own shutdown
+			r.alerts.Raise(downKey, AlertWarn, fmt.Sprintf(
+				"%s is not answering for mailbox %s: its voicemails are not collected until it is back. Run `vm-relay check` if this lasts.",
 				src.Kind.Display(), src.Label))
 		}
 		return polled{}, apperr.Wrap(fmt.Sprintf("app.RunCycle: snapshot %s mailbox %s", src.Kind, src.Label), err)
 	}
 	r.alerts.Clear(authKey)
+	r.alerts.Clear(downKey)
 	// Heartbeat for the dashboard (ignore write errors: it is only a display aid).
 	if key := loginMetaKey(src.Kind); key != "" {
 		_ = r.box.SetMeta(ctx, key, fmt.Sprint(r.clock.Now().UnixMilli()))

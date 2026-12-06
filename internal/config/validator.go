@@ -170,6 +170,10 @@ func (v *validator) smtp() SMTP {
 		User:     v.str("ALERT_SMTP_USER", ""),
 		Password: v.secret("ALERT_SMTP_PASSWORD"),
 	}
+	s.AllowPlain = v.boolean("ALERT_SMTP_ALLOW_PLAIN", false)
+	if s.AllowPlain && s.User != "" {
+		v.errf("ALERT_SMTP_ALLOW_PLAIN=true cannot be combined with ALERT_SMTP_USER: a password is never sent without encryption")
+	}
 	s.From = v.str("ALERT_EMAIL_FROM", s.User)
 	for _, to := range strings.Split(v.str("ALERT_EMAIL_TO", ""), ",") {
 		if to = strings.TrimSpace(to); to != "" {

@@ -62,19 +62,24 @@ func (c *Config) Redacted() []Setting {
 		{Key: "LOG_LEVEL", Value: c.Log.Level},
 	}
 	scope := "system"
-	if c.EmailAll {
+	switch {
+	case c.EmailAll:
 		scope = "all"
+	case c.EmailOutages:
+		scope = "outages"
 	}
 	out = append(out,
 		Setting{Key: "ALERT_BACKLOG_COUNT", Value: fmt.Sprint(c.BacklogCount)},
 		Setting{Key: "ALERT_MEMORY_MB", Value: fmt.Sprint(c.MemoryLimitMB)},
 		Setting{Key: "ALERT_HANDLES", Value: fmt.Sprint(c.HandleLimit)},
 		Setting{Key: "ALERT_EMAIL_SCOPE", Value: scope},
+		Setting{Key: "ALERT_EMAIL_AFTER_MINUTES", Value: fmt.Sprint(int(c.EmailAfter.Minutes()))},
 	)
 	if c.SMTP.Enabled() {
 		out = append(out,
 			Setting{Key: "ALERT_SMTP_HOST", Value: c.SMTP.Host},
 			Setting{Key: "ALERT_SMTP_PORT", Value: fmt.Sprint(c.SMTP.Port)},
+			Setting{Key: "ALERT_SMTP_ALLOW_PLAIN", Value: fmt.Sprint(c.SMTP.AllowPlain)},
 			Setting{Key: "ALERT_SMTP_USER", Value: orEmpty(c.SMTP.User)},
 			Setting{Key: "ALERT_SMTP_PASSWORD", Value: mask(c.SMTP.Password), Secret: true},
 			Setting{Key: "ALERT_EMAIL_FROM", Value: c.SMTP.From},

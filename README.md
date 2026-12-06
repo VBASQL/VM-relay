@@ -172,9 +172,11 @@ All settings are in `C:\ProgramData\vm-relay\.env`. Restart the service after ch
 | `ALERT_BACKLOG_COUNT` | `25` | Alert when this many voicemails are waiting to be delivered |
 | `ALERT_MEMORY_MB` | `400` | Alert when vm-relay's own memory passes this (normal is about 75 MB) |
 | `ALERT_HANDLES` | `3000` | Alert when vm-relay's own open handles pass this (normal is about 300) |
-| `ALERT_EMAIL_SCOPE` | `system` | `system`: e-mail only vm-relay or PC trouble. `all`: also Avaya, PortaSwitch and API problems |
+| `ALERT_EMAIL_SCOPE` | `outages` | `system`: e-mail only vm-relay or PC trouble. `outages`: also Avaya, PortaSwitch or the API being down, once it has lasted. `all`: every alert at once |
+| `ALERT_EMAIL_AFTER_MINUTES` | `10` | How long an outage must last before it is e-mailed |
 | `ALERT_SMTP_HOST` | *(empty)* | SMTP server for e-mail alerts; empty turns them off |
 | `ALERT_SMTP_PORT` | `587` | `587` (STARTTLS) or `465` (TLS). A server without TLS is refused unless it is on this PC |
+| `ALERT_SMTP_ALLOW_PLAIN` | `false` | `true`: allow a relay that offers no encryption and takes no password |
 | `ALERT_SMTP_USER` / `ALERT_SMTP_PASSWORD` | *(empty)* | Login for the SMTP server, if it needs one |
 | `ALERT_EMAIL_FROM` | `ALERT_SMTP_USER` | Sender address |
 | `ALERT_EMAIL_TO` | *(empty)* | Recipients, separated by commas |
@@ -226,16 +228,31 @@ Three things keep the relay going without anyone watching:
 
 ### E-mail alerts
 
-With `ALERT_SMTP_HOST` set, vm-relay e-mails you when **it or the PC it runs on** is in trouble, once when the problem starts (at most one e-mail per alert every 30 minutes):
+With `ALERT_SMTP_HOST` set, vm-relay e-mails you about two kinds of trouble (at most one e-mail per alert every 30 minutes).
 
-| E-mailed (`ALERT_EMAIL_SCOPE=system`, the default) | When |
+**vm-relay or the PC it runs on**, as soon as the problem starts:
+
+| E-mailed | When |
 | --- | --- |
 | Stalled | A cycle made no progress for 10 minutes; sent just before the service restarts itself |
 | Resources building up | vm-relay's own memory is over `ALERT_MEMORY_MB`, or its open handles over `ALERT_HANDLES` (checked every minute) |
 | Low disk space | Free space is under `DISK_MIN_FREE_GB` |
 | Undelivered audio over the cap | Stored audio that cannot be deleted exceeds `AUDIO_MAX_MB` |
 
-Problems with Avaya, PortaSwitch or the receiving API (a login refused, the token rejected, a backlog, nothing delivered, failed or unreadable voicemails, a rebuilt mailbox) show as banners in the UI and in the logs, and are **not** e-mailed unless `ALERT_EMAIL_SCOPE=all`.
+**Avaya, PortaSwitch or the receiving API down**, only once the outage has lasted `ALERT_EMAIL_AFTER_MINUTES` (10 by default), and once per outage. A connection that drops and comes back within that time sends nothing:
+
+| E-mailed | When |
+| --- | --- |
+| Avaya or PortaSwitch not answering | Every poll of that mailbox has failed for `ALERT_EMAIL_AFTER_MINUTES` |
+| Avaya or PortaSwitch login refused | The same, for a refused login |
+| API token rejected | The receiving API has answered 401/403 and sending has been paused for `ALERT_EMAIL_AFTER_MINUTES` |
+| Nothing delivered | Voicemails are waiting and none has been delivered for `ALERT_NO_SUCCESS_MINUTES` (the API is down or failing) |
+
+The API is only contacted when there is a voicemail to send, so an API outage is noticed with the first voicemail that cannot be delivered, not before.
+
+`ALERT_EMAIL_SCOPE` chooses between these: `system` e-mails only the first table, `outages` (the default) both, and `all` every alert as soon as it is raised, including a backlog, failed or unreadable voicemails and a rebuilt mailbox. Whatever the scope, every alert shows as a banner in the UI and in the logs.
+
+A relay that accepts mail by IP address, with no password and no encryption, needs `ALERT_SMTP_ALLOW_PLAIN=true`; the alert text then crosses the network unencrypted.
 
 Send a test with `vm-relay test-email`. E-mail comes from the service itself, so it cannot report the PC being off or frozen.
 
