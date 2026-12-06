@@ -14,7 +14,10 @@
     5. Retries, give-ups, permanent failures, unreadable messages, alerts
     6. Delay from voicemail received -> picked up -> delivered, with slow ones listed
     7. An hour-by-hour table
-    8. Mailbox cross-check: every voicemail Voicemail Pro holds for the window
+    8. Load: vm-relay's CPU, memory, handles and threads (10-second sample),
+       the PC's CPU, memory, disk and top processes, vm-relay's file sizes,
+       cycle times and log volume, crashes and low-memory events, and a verdict
+    9. Mailbox cross-check: every voicemail Voicemail Pro holds for the window
        (including ones already deleted but not yet purged) is matched against
        vm-relay's log, so a voicemail vm-relay never saw shows up as MISSING.
        Opens the mailbox with EXAMINE: nothing can change.
@@ -37,6 +40,8 @@ param(
   [int]$GapMinutes = 3,            # polling silence longer than this is reported
   [int]$SlowMinutes = 5,           # received -> delivered longer than this is listed
   [switch]$NoMailbox,              # skip the Voicemail Pro cross-check
+  [switch]$NoLoad,                 # skip the live load sample (CPU, memory, disk, files)
+  [switch]$NoPC,                   # skip reading this PC's Windows event log (section 0)
   [string]$LogDir  = (Join-Path $env:ProgramData 'vm-relay\logs'),
   [string]$EnvPath = (Join-Path $env:ProgramData 'vm-relay\.env')
 )
@@ -91,6 +96,7 @@ function Prop($e, $n) { if ($e.PSObject.Properties.Name -contains $n) { $e.$n } 
 "Logs   : $($files.Count) file(s) in $LogDir, $($events.Count) log lines read around the window"
 # ---------- 0. the PC itself (Windows event log) ----------
 Section '0. The PC: uptime, restarts, sleep, power loss, service, network'
+if ($NoPC) { '  Skipped (-NoPC).' } else {
 try {
   $os = Get-CimInstance Win32_OperatingSystem
   $boot = $os.LastBootUpTime
@@ -157,6 +163,7 @@ try {
     else { '  Sleep when idle (plugged in): after {0} min  <- THE PC CAN SLEEP AT NIGHT; set it to Never.' -f [math]::Round($sec / 60) }
   }
 } catch { '  Sleep setting unavailable.' }
+}  # end if -NoPC
 
 if ($events.Count -eq 0) { ''; 'No vm-relay log lines in or near the window: the service did not run then (see section 0), or the window is older than 30 days.'; return }
 $oldest = $events[0].T
@@ -284,8 +291,114 @@ while ($h -lt $wTo) {
   $h = $e2
 }
 
-# ---------- 8. mailbox cross-check ----------
-Section '8. Voicemail Pro cross-check (read-only): every voicemail in the mailbox vs vm-relay'
+# ---------- 8. load: is vm-relay slowing the PC? ----------
+Section '8. Load: is vm-relay slowing this PC?'
+$suspect = New-Object System.Collections.Generic.List[string]
+
+# From the logs: how long each cycle took, and how much was logged.
+$cyc = @($events | Where-Object { $_.msg -eq 'cycle done' -and (In-Window $_.T) -and (Prop $_ 'duration_ms') -ne $null } |
+  ForEach-Object { [pscustomobject]@{ T = $_.T; Ms = [double](Prop $_ 'duration_ms'); Sent = [int](Prop $_ 'sent') } })
+if ($cyc.Count) {
+  $ms = @($cyc | ForEach-Object Ms | Sort-Object)
+  $p95 = $ms[[int][math]::Floor(0.95 * ($ms.Count - 1))]
+  '  Cycle time (logs): median {0:N1} s, 95% under {1:N1} s, slowest {2:N1} s  ({3} cycles)' -f ($ms[[int][math]::Floor(($ms.Count - 1) / 2)] / 1000), ($p95 / 1000), ($ms[-1] / 1000), $ms.Count
+  '  (A cycle that sends voicemails also waits between uploads for MAX_SENDS_PER_MINUTE; that wait is idle, not load.)'
+  $quiet = @($cyc | Where-Object { $_.Sent -eq 0 } | ForEach-Object Ms | Sort-Object)
+  if ($quiet.Count) {
+    $q95 = $quiet[[int][math]::Floor(0.95 * ($quiet.Count - 1))]
+    '  Cycles with nothing to send: median {0:N1} s, 95% under {1:N1} s' -f ($quiet[[int][math]::Floor(($quiet.Count - 1) / 2)] / 1000), ($q95 / 1000)
+    if ($q95 -gt 10000) { $suspect.Add(('idle cycles are slow (95% under {0:N0} s): listing the mailbox or the database is slow' -f ($q95 / 1000))) }
+  }
+  $slowHours = @($cyc | Where-Object { $_.Sent -eq 0 } | Group-Object { $_.T.LocalDateTime.ToString('MM-dd HH:00') } | ForEach-Object {
+    $m = @($_.Group | ForEach-Object Ms | Sort-Object); [pscustomobject]@{ Hour = $_.Name; Med = $m[[int][math]::Floor(($m.Count - 1) / 2)] } } |
+    Where-Object { $_.Med -gt 5000 })
+  if ($slowHours.Count) { '  Hours with slow idle cycles (median over 5 s): ' + (($slowHours | ForEach-Object { '{0} ({1:N0} s)' -f $_.Hour, ($_.Med / 1000) }) -join ', ') }
+}
+$perHour = @($events | Where-Object { In-Window $_.T } | Group-Object { $_.T.LocalDateTime.ToString('MM-dd HH:00') })
+if ($perHour.Count) {
+  $top = $perHour | Sort-Object Count -Descending | Select-Object -First 1
+  '  Log volume: busiest hour {0} with {1} lines (normal is about 250-400 an hour)' -f $top.Name, $top.Count
+  if ($top.Count -gt 5000) { $suspect.Add("log volume: $($top.Count) lines in one hour") }
+}
+
+if ($NoLoad) { '  Live load checks skipped (-NoLoad).' }
+else {
+  # Live: sample every process twice, 10 s apart.
+  $cores = [Environment]::ProcessorCount
+  $s1 = @{}; Get-Process | ForEach-Object { try { $s1[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds } catch {} }
+  Start-Sleep -Seconds 10
+  $rows = foreach ($p in Get-Process) {
+    # Protected system processes refuse some details even to an Administrator: keep what we get.
+    $cpu = $null; $thr = $null; $st = $null
+    try { if ($s1.ContainsKey($p.Id)) { $cpu = ($p.TotalProcessorTime.TotalMilliseconds - $s1[$p.Id]) / (10000 * $cores) * 100 } } catch {}
+    try { $thr = $p.Threads.Count } catch {}
+    try { $st = $p.StartTime } catch {}
+    [pscustomobject]@{ Name = $p.ProcessName; Id = $p.Id; Cpu = $cpu; MemMB = [math]::Round($p.WorkingSet64 / 1MB); PrivMB = [math]::Round($p.PrivateMemorySize64 / 1MB); Handles = $p.HandleCount; Threads = $thr; Start = $st }
+  }
+  $totalCpu = ($rows | Where-Object { $_.Cpu -ne $null -and $_.Name -ne 'Idle' } | Measure-Object Cpu -Sum).Sum
+
+  ''
+  '  vm-relay right now (10-second sample):'
+  $vm = @($rows | Where-Object { $_.Name -like 'vm-relay*' })
+  if (-not $vm.Count) { '    vm-relay is NOT running.'; $suspect.Add('vm-relay not running (cannot be the load, but nothing is relayed)') }
+  foreach ($p in $vm) {
+    '    pid {0,-6} CPU {1,5:N1}%   memory {2,5} MB (private {3} MB)   handles {4}   threads {5}   running since {6}' -f $p.Id, $p.Cpu, $p.MemMB, $p.PrivMB, $p.Handles, $p.Threads, $(if ($p.Start) { $p.Start.ToString('MM-dd HH:mm') } else { '?' })
+    if ($p.Cpu -gt 20)        { $suspect.Add(('vm-relay CPU {0:N0}%' -f $p.Cpu)) }
+    if ($p.PrivMB -gt 500)    { $suspect.Add("vm-relay memory $($p.PrivMB) MB") }
+    if ($p.Handles -gt 5000)  { $suspect.Add("vm-relay handles $($p.Handles) (possible leak)") }
+    if ($p.Threads -gt 200)   { $suspect.Add("vm-relay threads $($p.Threads)") }
+  }
+
+  ''
+  '  Whole PC:'
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $freeMB = [math]::Round($os.FreePhysicalMemory / 1KB); $totMB = [math]::Round($os.TotalVisibleMemorySize / 1KB)
+    '    CPU used by all processes: {0:N0}% ({1} cores)    memory free: {2:N0} of {3:N0} MB ({4:N0}%)' -f $totalCpu, $cores, $freeMB, $totMB, (100 * $freeMB / $totMB)
+    if ($freeMB / $totMB -lt 0.10) { $suspect.Add('PC memory under 10% free') }
+  } catch { '    Memory unavailable.' }
+  try {
+    $dsk = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+    '    Disk: busy {0}%   queue {1}' -f $dsk.PercentDiskTime, $dsk.CurrentDiskQueueLength
+    if ($dsk.CurrentDiskQueueLength -gt 4) { $suspect.Add("disk queue $($dsk.CurrentDiskQueueLength)") }
+  } catch {}
+  try { $c = Get-PSDrive C; '    C: free {0:N1} GB of {1:N1} GB' -f ($c.Free / 1GB), (($c.Free + $c.Used) / 1GB) } catch {}
+  '    Top 6 by CPU:'
+  $rows | Where-Object { $_.Cpu -ne $null -and $_.Name -ne 'Idle' } | Sort-Object Cpu -Descending | Select-Object -First 6 |
+    ForEach-Object { '      {0,5:N1}%  {1,6} MB  {2}' -f $_.Cpu, $_.MemMB, $_.Name }
+  '    Top 6 by memory:'
+  $rows | Sort-Object MemMB -Descending | Select-Object -First 6 | ForEach-Object { '      {0,6} MB  {1,5:N1}%  {2}' -f $_.MemMB, $_.Cpu, $_.Name }
+
+  ''
+  '  vm-relay files:'
+  $data = Join-Path $env:ProgramData 'vm-relay\data'
+  foreach ($f in 'outbox.sqlite3', 'outbox.sqlite3-wal') {
+    $p = Join-Path $data $f
+    if (Test-Path $p) { $mb = (Get-Item $p).Length / 1MB; '    {0,-22} {1,8:N1} MB' -f $f, $mb
+      if ($f -like '*-wal' -and $mb -gt 200) { $suspect.Add(('database write-ahead file {0:N0} MB' -f $mb)) } }
+  }
+  foreach ($dir in @(@{ N = 'audio'; P = (Join-Path $data 'audio') }, @{ N = 'logs'; P = $LogDir })) {
+    if (Test-Path $dir.P) { $items = @(Get-ChildItem $dir.P -File -ErrorAction SilentlyContinue)
+      '    {0,-22} {1,8:N1} MB in {2} files' -f ($dir.N + '\'), (($items | Measure-Object Length -Sum).Sum / 1MB), $items.Count }
+  }
+
+  # Windows: vm-relay crashes/hangs, low memory.
+  try {
+    $ap = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1002; StartTime = $From; EndTime = $To } -ErrorAction SilentlyContinue | Where-Object { [string]$_.Message -match 'vm-relay' })
+    $lowmem = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'; StartTime = $From; EndTime = $To } -ErrorAction SilentlyContinue)
+    '    vm-relay crashes/hangs in the window: {0}    low-memory warnings: {1}' -f $ap.Count, $lowmem.Count
+    if ($ap.Count) { $suspect.Add("vm-relay crashed/hung $($ap.Count)x") }
+    if ($lowmem.Count) { $suspect.Add("Windows low-memory warnings $($lowmem.Count)x") }
+  } catch {}
+}
+
+''
+if ($suspect.Count) { '  VERDICT: check these:'; $suspect | ForEach-Object { "    - $_" } }
+elseif ($NoLoad) { '  VERDICT: cycle timings and log volume look normal (live load not checked).' }
+else { '  VERDICT: vm-relay is NOT loading this PC (CPU, memory, handles, cycle time and log volume all normal). If the PC is slow, look at the top processes above.' }
+
+# ---------- 9. mailbox cross-check ----------
+Section '9. Voicemail Pro cross-check (read-only): every voicemail in the mailbox vs vm-relay'
 if ($NoMailbox) { '  Skipped (-NoMailbox).'; return }
 if (-not (Test-Path $EnvPath)) { "  $EnvPath not found; skipped."; return }
 $cfg = @{}
