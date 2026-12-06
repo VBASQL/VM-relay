@@ -65,9 +65,11 @@ function Uid-Of([string]$id) { $i = $id.LastIndexOf(':'); if ($i -lt 0) { return
 if (-not (Test-Path $LogDir)) { throw "Log folder $LogDir not found (run as Administrator on the vm-relay PC)." }
 $files = @(Get-ChildItem $LogDir -Filter 'vm-relay*.log*' | Sort-Object LastWriteTime)   # @(): one file is still a list
 $events = New-Object System.Collections.Generic.List[object]
-$pad = [timespan]::FromDays(1)   # read a day either side, to link messages across the window edges
+$pad = [timespan]::FromDays(3)   # read 3 days either side: links messages across the edges and shows when polling last worked
 foreach ($f in $files) {
-  if ($f.LastWriteTime -lt $From.AddDays(-2)) { continue }
+  # Only rotated archives are skipped by age. The live log is always read: Windows
+  # updates an open file's modified time lazily, so after a crash it can look days old.
+  if ($f.Name -like '*.gz' -and $f.LastWriteTime -lt $From.AddDays(-2)) { continue }
   $lines = if ($f.Name -like '*.gz') {
     $fs = [IO.File]::OpenRead($f.FullName)
     try { $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
@@ -91,7 +93,7 @@ foreach ($f in $files) {
 $events = @($events | Sort-Object T)
 function Prop($e, $n) { if ($e.PSObject.Properties.Name -contains $n) { $e.$n } else { $null } }
 
-"vm-relay delivery audit  (script version 2026-12-06.4)"
+"vm-relay delivery audit  (script version 2026-12-06.5)"
 "Window : $(Fmt $wFrom)  ->  $(Fmt $wTo)   (local time)"
 "Logs   : $($files.Count) file(s) in $LogDir, $($events.Count) log lines read around the window"
 # ---------- 0. the PC itself (Windows event log) ----------
@@ -209,7 +211,18 @@ foreach ($t in ($inBeats + @($wTo))) {
   if (($t - $prev).TotalMinutes -gt $GapMinutes) { $gaps.Add([pscustomobject]@{ From = $prev; To = $t; Len = $t - $prev }) }
   $prev = $t
 }
-if ($gaps.Count) { '  GAPS:'; $gaps | ForEach-Object { '    {0}  ->  {1}   silent {2}' -f (Fmt $_.From), (Fmt $_.To), (Dur $_.Len) } }
+if ($gaps.Count) {
+  '  GAPS:'
+  foreach ($g in $gaps) {
+    '    {0}  ->  {1}   silent {2}' -f (Fmt $g.From), (Fmt $g.To), (Dur $g.Len)
+    # What vm-relay last wrote before going silent, and first wrote after: an abrupt stop
+    # with no error means the process or the whole PC froze; errors would show here.
+    $before = @($events | Where-Object { $_.T -le $g.From } | Select-Object -Last 4)
+    $after  = @($events | Where-Object { $_.T -gt $g.From -and $_.T -le $g.To.AddMinutes(1) } | Select-Object -First 2)
+    foreach ($x in $before) { '        last before : {0} [{1}] {2} {3}' -f (Fmt $x.T), $x.level, $x.msg, (Prop $x 'err') }
+    foreach ($x in $after)  { '        first after : {0} [{1}] {2}' -f (Fmt $x.T), $x.level, $x.msg }
+  }
+}
 else { "  No gaps longer than $GapMinutes min: vm-relay polled throughout the window." }
 
 # ---------- 2. errors and warnings ----------
