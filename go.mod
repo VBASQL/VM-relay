@@ -6,7 +6,7 @@ require (
 	fyne.io/systray v1.12.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/joho/godotenv v1.5.1
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	modernc.org/sqlite v1.63.0
 )
