@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,41 @@ func TestPortaLoginRefusedDoesNotStopAvaya(t *testing.T) {
 	}
 	if ts.alerts.Has(SourceAuthAlertKey(SourcePorta)) {
 		t.Error("Porta alert should clear after a good snapshot")
+	}
+}
+
+func TestExpiredPasswordAlertPointsToWebSelfCare(t *testing.T) {
+	alertFor := func(t *testing.T, setting string) string {
+		t.Helper()
+		ts := newTwoSources(t)
+		ts.porta.snapErr = apperr.New(apperr.Auth, "porta.login", &PasswordExpiredError{
+			Account: "18455550100", Portal: "https://billing.example:8445", Setting: setting,
+			Err: errors.New("You must change your password"),
+		})
+		if err := ts.relay.RunCycle(context.Background(), 1); !apperr.Is(err, apperr.Auth) {
+			t.Fatalf("RunCycle error = %v, want the Porta auth failure returned", err)
+		}
+		for _, a := range ts.alerts.Active() {
+			if a.Key == SourceAuthAlertKey(SourcePorta) {
+				return a.Message
+			}
+		}
+		t.Fatal("expected the Porta login alert")
+		return ""
+	}
+
+	msg := alertFor(t, "PORTA_PASSWORD")
+	for _, want := range []string{"password has expired", "web self-care for account 18455550100",
+		"https://billing.example:8445", "PORTA_PASSWORD"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("alert %q should mention %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "login refused") {
+		t.Errorf("alert %q should not use the generic wording", msg)
+	}
+	if tokenMsg := alertFor(t, ""); strings.Contains(tokenMsg, ".env") {
+		t.Errorf("alert %q should not send a token login to .env", tokenMsg)
 	}
 }
 

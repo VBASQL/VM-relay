@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vbasql/vm-relay/internal/app"
 	"github.com/vbasql/vm-relay/internal/apperr"
 	"github.com/vbasql/vm-relay/internal/config"
 )
@@ -76,6 +77,16 @@ func (c *client) loginLocked(ctx context.Context) error {
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
+		if f, ok := parseFault(body); ok && passwordExpired(f.Code) {
+			// The password is right but must be replaced before any session is
+			// opened: say so, with where to change it, instead of "login refused".
+			pe := &app.PasswordExpiredError{Account: c.cfg.Login, Portal: c.cfg.URL,
+				Err: fmt.Errorf("HTTP %d: %w", resp.StatusCode, f)}
+			if c.cfg.Token == "" {
+				pe.Setting = "PORTA_PASSWORD"
+			}
+			return apperr.New(apperr.Auth, op, pe)
+		}
 		return classify(op, resp, body)
 	}
 	var lr loginResponse

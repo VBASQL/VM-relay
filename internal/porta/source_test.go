@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbasql/vm-relay/internal/app"
 	"github.com/vbasql/vm-relay/internal/apperr"
 	"github.com/vbasql/vm-relay/internal/config"
 )
@@ -309,6 +311,40 @@ func TestLoginRefusedIsAuth(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Wrong login or password") {
 		t.Errorf("error should carry the faultstring: %v", err)
+	}
+}
+
+func TestExpiredPasswordSaysWhereToChangeIt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cfg         config.Porta
+		wantSetting string
+	}{
+		{"password login", config.Porta{}, "PORTA_PASSWORD"},
+		{"token login", config.Porta{Token: "tok"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakePorta(t)
+			f.handle("Session/login", func(w http.ResponseWriter, _ *http.Request) {
+				fault(w, "Server.Session.alert_You_must_change_password",
+					"You must change your password in order to continue using the system.")
+			})
+			_, err := f.source(t, tc.cfg).Snapshot(context.Background())
+			if !apperr.Is(err, apperr.Auth) {
+				t.Fatalf("err = %v (kind %s), want Auth", err, apperr.KindOf(err))
+			}
+			var pe *app.PasswordExpiredError
+			if !errors.As(err, &pe) {
+				t.Fatalf("err = %v, want a PasswordExpiredError in the chain", err)
+			}
+			if pe.Account != "12125550100" || pe.Portal != f.srv.URL || pe.Setting != tc.wantSetting {
+				t.Errorf("got account=%q portal=%q setting=%q, want 12125550100, %s, %q",
+					pe.Account, pe.Portal, pe.Setting, f.srv.URL, tc.wantSetting)
+			}
+			if !strings.Contains(err.Error(), "You must change your password") {
+				t.Errorf("error should carry the faultstring: %v", err)
+			}
+		})
 	}
 }
 
