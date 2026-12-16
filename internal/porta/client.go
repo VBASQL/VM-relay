@@ -25,6 +25,13 @@ const (
 	// tokenMargin renews the access token this long before it expires, so a
 	// call never races the expiry.
 	tokenMargin = time.Minute
+	// After a refused login the next attempt waits loginBackoffMin, doubling per
+	// further refusal up to loginBackoffMax. Why: the relay polls every few
+	// seconds, and a refused login repeated at that pace gets the account locked
+	// for "brute force activity" (Telinta, 2026-12-15), which then also blocks
+	// the person trying to fix the password.
+	loginBackoffMin = 5 * time.Minute
+	loginBackoffMax = time.Hour
 )
 
 // client is a minimal PortaBilling JSON API client. It holds one session,
@@ -38,6 +45,10 @@ type client struct {
 	token     string    // access_token (Bearer), preferred
 	sessionID string    // session_id, used in auth_info when no access_token is issued
 	expires   time.Time // zero when the server gave no lifetime
+
+	refused  error     // the last login refusal; nil once a login succeeds
+	refusals int       // refusals in a row, which set the wait
+	retryAt  time.Time // no login is attempted before this while refused is set
 }
 
 func newClient(cfg config.Porta, rt http.RoundTripper, now func() time.Time) *client {
@@ -63,8 +74,43 @@ type loginResponse struct {
 	MFAVerified int    `json:"mfa_verified"`
 }
 
-// loginLocked opens a session. Caller holds c.mu.
+// loginLocked opens a session, unless a login was refused recently: then it
+// answers with that refusal again, without contacting the server, until the
+// back-off has passed. Only a refusal (Auth) backs off; a network failure is
+// retried at the normal pace. Caller holds c.mu.
 func (c *client) loginLocked(ctx context.Context) error {
+	if c.refused != nil && c.now().Before(c.retryAt) {
+		return apperr.Wrap(fmt.Sprintf("porta.login: not tried again until %s after a refusal",
+			c.retryAt.Format("15:04")), c.refused)
+	}
+	err := c.attemptLoginLocked(ctx)
+	switch {
+	case err == nil:
+		c.refused, c.refusals = nil, 0
+	case apperr.Is(err, apperr.Auth):
+		c.refusals++
+		wait := loginBackoff(c.refusals)
+		var locked *app.LoginLockedError
+		if errors.As(err, &locked) {
+			// Already locked out: every further attempt may keep the lock alive.
+			wait = loginBackoffMax
+		}
+		c.refused, c.retryAt = err, c.now().Add(wait)
+	}
+	return err
+}
+
+// loginBackoff is the wait after the n-th refusal in a row (n >= 1).
+func loginBackoff(n int) time.Duration {
+	d := loginBackoffMin
+	for i := 1; i < n && d < loginBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, loginBackoffMax)
+}
+
+// attemptLoginLocked sends one Session/login. Caller holds c.mu.
+func (c *client) attemptLoginLocked(ctx context.Context) error {
 	const op = "porta.login"
 	params := map[string]string{"login": c.cfg.Login}
 	if c.cfg.Token != "" {
@@ -86,6 +132,10 @@ func (c *client) loginLocked(ctx context.Context) error {
 				pe.Setting = "PORTA_PASSWORD"
 			}
 			return apperr.New(apperr.Auth, op, pe)
+		}
+		if f, ok := parseFault(body); ok && lockedOut(f.Code) {
+			return apperr.New(apperr.Auth, op, &app.LoginLockedError{Account: c.cfg.Login,
+				Err: fmt.Errorf("HTTP %d: %w", resp.StatusCode, f)})
 		}
 		return classify(op, resp, body)
 	}

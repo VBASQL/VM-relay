@@ -348,6 +348,136 @@ func TestExpiredPasswordSaysWhereToChangeIt(t *testing.T) {
 	}
 }
 
+// refusingPorta is a fake whose login always answers with the given fault. It
+// returns a source on a clock the test moves, and a counter of login attempts.
+func refusingPorta(t *testing.T, code, msg string) (s *Source, advance func(time.Duration), attempts func() int64) {
+	t.Helper()
+	f := newFakePorta(t)
+	var n atomic.Int64
+	f.handle("Session/login", func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		fault(w, code, msg)
+	})
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance = func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
+	cfg := config.Porta{URL: f.srv.URL, Login: "12125550100", Password: "pw", Timeout: 5 * time.Second}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewSource(cfg, log, WithTransport(f.srv.Client().Transport), WithClock(clock)), advance, n.Load
+}
+
+func TestRefusedLoginIsNotRepeatedEveryPoll(t *testing.T) {
+	s, advance, attempts := refusingPorta(t, "Server.Session.auth_failed", "Wrong login or password")
+	snapshot := func() error {
+		_, err := s.Snapshot(context.Background())
+		if !apperr.Is(err, apperr.Auth) {
+			t.Fatalf("err = %v (kind %s), want Auth", err, apperr.KindOf(err))
+		}
+		return err
+	}
+
+	_ = snapshot()
+	// Polls inside the back-off answer with the same refusal and contact nothing.
+	const polls = 5
+	for range polls {
+		advance(30 * time.Second)
+		if err := snapshot(); !strings.Contains(err.Error(), "Wrong login or password") {
+			t.Errorf("error during the back-off should carry the refusal: %v", err)
+		}
+	}
+	if n := attempts(); n != 1 {
+		t.Fatalf("login attempts = %d, want 1 while backing off", n)
+	}
+
+	// Each further refusal doubles the wait, up to the maximum. The wait runs
+	// from the refused attempt, so the first one is already partly used up.
+	elapsed := polls * 30 * time.Second
+	for i, wait := range []time.Duration{loginBackoffMin, 2 * loginBackoffMin, 4 * loginBackoffMin,
+		8 * loginBackoffMin, loginBackoffMax, loginBackoffMax} {
+		advance(wait - elapsed - time.Second)
+		elapsed = 0
+		_ = snapshot()
+		if n := attempts(); n != int64(i+1) {
+			t.Fatalf("step %d: login attempts = %d just before the wait ends, want %d", i, n, i+1)
+		}
+		advance(time.Second)
+		_ = snapshot()
+		if n := attempts(); n != int64(i+2) {
+			t.Fatalf("step %d: login attempts = %d once the wait has passed, want %d", i, n, i+2)
+		}
+	}
+}
+
+func TestLockedOutLoginWaitsTheLongestBackoff(t *testing.T) {
+	s, advance, attempts := refusingPorta(t, "Server.Session.cannot_login_brute_force_activity",
+		"You have tried to log in to the system too many times. Please try to log in later.")
+	_, err := s.Snapshot(context.Background())
+	var locked *app.LoginLockedError
+	if !apperr.Is(err, apperr.Auth) || !errors.As(err, &locked) || locked.Account != "12125550100" {
+		t.Fatalf("err = %v, want an Auth error carrying LoginLockedError for 12125550100", err)
+	}
+	advance(loginBackoffMax - time.Second)
+	if _, err := s.Snapshot(context.Background()); !errors.As(err, &locked) {
+		t.Errorf("error during the back-off should still say the login is locked: %v", err)
+	}
+	if n := attempts(); n != 1 {
+		t.Fatalf("login attempts = %d, want 1 before the longest back-off has passed", n)
+	}
+	advance(time.Second)
+	_, _ = s.Snapshot(context.Background())
+	if n := attempts(); n != 2 {
+		t.Errorf("login attempts = %d, want 2 once it has passed", n)
+	}
+}
+
+func TestLoginBackoffEndsWhenTheLoginWorksAgain(t *testing.T) {
+	f := newFakePorta(t)
+	var refuse atomic.Bool
+	refuse.Store(true)
+	var attempts atomic.Int64
+	f.handle("Session/login", func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		if refuse.Load() {
+			fault(w, "Server.Session.auth_failed", "Wrong login or password")
+			return
+		}
+		jsonReply(w, 200, map[string]any{"access_token": "tok-1", "expires_in": 3600})
+	})
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	cfg := config.Porta{URL: f.srv.URL, Login: "12125550100", Password: "pw", Timeout: 5 * time.Second}
+	s := NewSource(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WithTransport(f.srv.Client().Transport), WithClock(clock))
+
+	if _, err := s.Snapshot(context.Background()); !apperr.Is(err, apperr.Auth) {
+		t.Fatalf("err = %v, want Auth", err)
+	}
+	refuse.Store(false) // e.g. the password was changed in the web self-care
+	mu.Lock()
+	now = now.Add(loginBackoffMin)
+	mu.Unlock()
+	if _, err := s.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot after the back-off: %v", err)
+	}
+	if n := attempts.Load(); n != 2 {
+		t.Errorf("login attempts = %d, want 2", n)
+	}
+}
+
 func TestMFAOnAccountIsAuth(t *testing.T) {
 	f := newFakePorta(t)
 	f.handle("Session/login", func(w http.ResponseWriter, _ *http.Request) {

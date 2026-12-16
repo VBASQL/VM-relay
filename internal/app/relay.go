@@ -229,6 +229,13 @@ func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (po
 // its own wording, because the fix is not in .env: the office has to set a new
 // password in the account's web self-care first.
 func loginAlertMessage(src Source, err error) string {
+	var locked *LoginLockedError
+	if errors.As(err, &locked) {
+		return fmt.Sprintf(
+			"%s has locked the login of account %s (mailbox %s) after too many attempts: its voicemails are not being collected. "+
+				"vm-relay tries again by itself, at most once an hour. If it lasts, ask the provider to unlock the account.",
+			src.Kind.Display(), locked.Account, src.Label)
+	}
 	var expired *PasswordExpiredError
 	if !errors.As(err, &expired) {
 		return fmt.Sprintf(
