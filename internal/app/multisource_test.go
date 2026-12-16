@@ -131,6 +131,30 @@ func TestExpiredPasswordAlertPointsToWebSelfCare(t *testing.T) {
 	}
 }
 
+func TestLockedLoginAlertDoesNotBlameTheCredentials(t *testing.T) {
+	ts := newTwoSources(t)
+	ts.porta.snapErr = apperr.New(apperr.Auth, "porta.login", &LoginLockedError{
+		Account: "18455550100", Err: errors.New("too many times"),
+	})
+	if err := ts.relay.RunCycle(context.Background(), 1); !apperr.Is(err, apperr.Auth) {
+		t.Fatalf("RunCycle error = %v, want the Porta auth failure returned", err)
+	}
+	var msg string
+	for _, a := range ts.alerts.Active() {
+		if a.Key == SourceAuthAlertKey(SourcePorta) {
+			msg = a.Message
+		}
+	}
+	for _, want := range []string{"locked the login of account 18455550100", "too many attempts", "unlock"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("alert %q should mention %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, ".env") {
+		t.Errorf("alert %q should not send the reader to .env", msg)
+	}
+}
+
 func TestAllSourcesDownSendsNothing(t *testing.T) {
 	ts := newTwoSources(t)
 	addTo(ts.avaya, 5, ts.clock.Now())

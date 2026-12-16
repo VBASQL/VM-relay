@@ -55,6 +55,13 @@ func passwordExpired(code string) bool {
 	return strings.Contains(strings.ToLower(code), "must_change_password")
 }
 
+// lockedOut reports whether a login fault means the server has locked the
+// login for a while after too many attempts. Seen on Telinta, 2026-12-15:
+// "Server.Session.cannot_login_brute_force_activity".
+func lockedOut(code string) bool {
+	return strings.Contains(strings.ToLower(code), "brute_force")
+}
+
 // parseFault reads a fault body, reporting false when it is not one.
 func parseFault(body []byte) (*Fault, bool) {
 	var f Fault

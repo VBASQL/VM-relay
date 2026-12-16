@@ -57,7 +57,7 @@ Some voicemail lands on the PortaSwitch softswitch instead of Avaya. Set `PORTA_
 3. For each new message, reads its details and downloads the audio as WAV (`Account/get_mailbox_message_attachment`, `format=wav`).
 4. Records it in the same outbox and sends it through the same API, labelled with `PORTA_MAILBOX_LABEL`.
 
-Each source is handled on its own: if PortaSwitch is down or refuses the login, Avaya voicemails still go out (and the reverse). A refused login raises its own banner (`PortaSwitch login refused for mailbox …`). Every log line about a mailbox carries `source=avaya|porta` and `mailbox=<label>`.
+Each source is handled on its own: if PortaSwitch is down or refuses the login, Avaya voicemails still go out (and the reverse). A refused login raises its own banner (`PortaSwitch login refused for mailbox …`). After a refused login vm-relay waits before trying again (5 minutes, doubling to one hour), so a wrong or expired password does not get the account locked; restarting the service tries again at once. Every log line about a mailbox carries `source=avaya|porta` and `mailbox=<label>`.
 
 Caller numbers from PortaSwitch get the leading `1` when they are 10-digit North American numbers (Telinta sends `2633826458` where Avaya sends `12633826458`), so the same caller looks the same from both sources. Telinta gives no caller name for voicemail ("Caller #<number>"), so `caller_name` is left out.
 
@@ -314,6 +314,7 @@ Passwords, codes and tokens are never logged. Caller numbers are masked to their
 | Banner: PortaSwitch login refused | Wrong `PORTA_LOGIN`/`PORTA_PASSWORD`, expired token, or multi-factor sign-in on the account | Fix the value (or use `PORTA_API_TOKEN`) and restart; Avaya keeps working meanwhile |
 | `check` Porta: HTTP 404 / redirect refused / expected JSON | `PORTA_URL` is not the API base (wrong host, port or path) | Use the account API base, for Telinta `https://mybilling.telinta.com:8445` |
 | Banner: PortaSwitch password has expired | The switch (e.g. Telinta) requires the account's password to be changed; the value in `.env` is still correct but no longer accepted | Sign in to the account's web self-care (the `PORTA_URL` address) as `PORTA_LOGIN`, set a new password, put it in `PORTA_PASSWORD` and restart. Voicemails left meanwhile are collected afterwards |
+| Banner: PortaSwitch has locked the login | Too many refused logins in a row (e.g. while the password was expired) | Nothing to change in `.env`. vm-relay tries again by itself at most once an hour; if it lasts, ask the provider to unlock the account |
 | `check` Porta: `Server.Session.auth_failed` although the password is right | `PORTA_URL` points at the admin address (port 443), which only accepts admin logins | Use the account port, e.g. `https://mybilling.telinta.com:8445` |
 | Log: `porta: download marked the voicemail heard; set back to unheard` | The server marks messages heard on download | Informational; the message light was restored |
 | Banner: voicemail(s) could not be read | A message in a mailbox has no usable audio (e.g. a format vm-relay cannot convert) | It is logged once and retried hourly, not every cycle; the banner clears when it reads fine or is deleted from the mailbox |

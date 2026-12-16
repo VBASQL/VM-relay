@@ -22,3 +22,19 @@ func (e *PasswordExpiredError) Error() string {
 
 // Unwrap exposes the server's answer.
 func (e *PasswordExpiredError) Unwrap() error { return e.Err }
+
+// LoginLockedError is a refused login whose cause is known: the server has
+// locked the login for a while after too many attempts. Nothing in .env is
+// wrong; the lock has to lapse or be lifted by the provider.
+type LoginLockedError struct {
+	Account string // the login that is locked
+	Err     error  // what the server answered
+}
+
+// Error names the locked account, then what the server answered.
+func (e *LoginLockedError) Error() string {
+	return fmt.Sprintf("the login of account %s is locked after too many attempts: %v", e.Account, e.Err)
+}
+
+// Unwrap exposes the server's answer.
+func (e *LoginLockedError) Unwrap() error { return e.Err }
