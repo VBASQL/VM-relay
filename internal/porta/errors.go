@@ -48,6 +48,13 @@ func faultKind(code string) apperr.Kind {
 	return apperr.Retryable
 }
 
+// passwordExpired reports whether a login fault means the password must be
+// changed before the account can sign in. Seen on Telinta, 2026-12-15:
+// "Server.Session.alert_You_must_change_password".
+func passwordExpired(code string) bool {
+	return strings.Contains(strings.ToLower(code), "must_change_password")
+}
+
 // parseFault reads a fault body, reporting false when it is not one.
 func parseFault(body []byte) (*Fault, bool) {
 	var f Fault

@@ -202,9 +202,7 @@ func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (po
 		switch {
 		case apperr.Is(err, apperr.Auth):
 			r.alerts.Clear(downKey) // it answered; the login is the problem
-			r.alerts.Raise(authKey, AlertError, fmt.Sprintf(
-				"%s login refused for mailbox %s: its voicemails are not being collected. Fix the credentials in .env.",
-				src.Kind.Display(), src.Label))
+			r.alerts.Raise(authKey, AlertError, loginAlertMessage(src, err))
 		case ctx.Err() == nil: // not our own shutdown
 			r.alerts.Raise(downKey, AlertWarn, fmt.Sprintf(
 				"%s is not answering for mailbox %s: its voicemails are not collected until it is back. Run `vm-relay check` if this lasts.",
@@ -225,6 +223,26 @@ func (r *Relay) poll(ctx context.Context, cycleLog *slog.Logger, src Source) (po
 		return polled{}, err
 	}
 	return polled{src: src, log: log, snap: snap, firstRun: firstRun, changed: changed}, nil
+}
+
+// loginAlertMessage is the banner for a refused login. An expired password gets
+// its own wording, because the fix is not in .env: the office has to set a new
+// password in the account's web self-care first.
+func loginAlertMessage(src Source, err error) string {
+	var expired *PasswordExpiredError
+	if !errors.As(err, &expired) {
+		return fmt.Sprintf(
+			"%s login refused for mailbox %s: its voicemails are not being collected. Fix the credentials in .env.",
+			src.Kind.Display(), src.Label)
+	}
+	msg := fmt.Sprintf(
+		"%s password has expired for mailbox %s: its voicemails are not being collected. "+
+			"Sign in to the web self-care for account %s at %s and set a new password.",
+		src.Kind.Display(), src.Label, expired.Account, expired.Portal)
+	if expired.Setting != "" {
+		msg += fmt.Sprintf(" Then put the new password in %s in .env and restart the service.", expired.Setting)
+	}
+	return msg
 }
 
 // loginMetaKey is the dashboard heartbeat key for a source.
